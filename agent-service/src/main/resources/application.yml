@@ -54,11 +54,21 @@ spring:
         distance-type: COSINE_DISTANCE
         dimensions: 768
 
+    # Phase 4: MCP client -> order-mcp-server. Its tools become Spring AI ToolCallbacks.
+    mcp:
+      client:
+        type: SYNC
+        request-timeout: 20s
+        streamable-http:
+          connections:
+            orders:
+              url: ${ORDERS_MCP_URL:http://localhost:8081}
+              # endpoint defaults to /mcp
+
     chat:
       memory:
         repository:
           jdbc:
-            # Creates the SPRING_AI_CHAT_MEMORY table on startup if it doesn't exist
             initialize-schema: always
 
 # Which provider serves each model type. Flat keys on purpose:
@@ -79,7 +89,7 @@ app:
     access-key: ${STORAGE_ACCESS_KEY:orderpilot}
     secret-key: ${STORAGE_SECRET_KEY:orderpilot-secret}
   rag:
-    top-k: 2
+    top-k: 4
     similarity-threshold: 0.5
 
 management:

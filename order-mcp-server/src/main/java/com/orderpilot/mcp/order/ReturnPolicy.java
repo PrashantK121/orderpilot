@@ -52,10 +52,18 @@ public class ReturnPolicy {
     }
 
     /** Free return shipping for damaged/wrong items; change-of-mind returns pay the configured fee. */
-    public BigDecimal refundAmount(OrderDetails order, ReturnReason reason) {
+    public BigDecimal deduction(ReturnReason reason) {
         return reason == ReturnReason.CHANGED_MIND
-                ? order.totalInr().subtract(rules.getDecimal(GROUP, "change_of_mind_fee_inr"))
-                : order.totalInr();
+                ? rules.getDecimal(GROUP, "change_of_mind_fee_inr")
+                : BigDecimal.ZERO;
+    }
+
+    public String deductionReason(ReturnReason reason) {
+        return reason == ReturnReason.CHANGED_MIND ? "Return shipping fee for change-of-mind returns" : null;
+    }
+
+    public BigDecimal refundAmount(OrderDetails order, ReturnReason reason) {
+        return order.totalInr().subtract(deduction(reason));
     }
 
     /** Category-specific window if one exists (e.g. electronics), otherwise the default. */

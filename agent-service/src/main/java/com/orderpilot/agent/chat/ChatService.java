@@ -1,10 +1,14 @@
 package com.orderpilot.agent.chat;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
@@ -15,6 +19,9 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -25,32 +32,73 @@ import com.orderpilot.agent.chat.ChatDtos.ChatChunk;
 import com.orderpilot.agent.chat.ChatDtos.HistoryMessage;
 import com.orderpilot.agent.chat.ChatDtos.Source;
 import com.orderpilot.agent.chat.ChatDtos.TicketSummary;
+import com.orderpilot.agent.tools.DateTimeTools;
+import com.orderpilot.agent.tools.ToolActivity;
 
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
 @Service
 public class ChatService {
 
+    private static final Logger log = LoggerFactory.getLogger(ChatService.class);
+
+    /** {customerId} is filled per request. Until Phase 5 it comes from the UI; then from the OAuth token. */
     private static final String SYSTEM_PROMPT = """
             You are OrderPilot, the support assistant for an online store.
+            The signed-in customer's id is: {customerId}
+
+            General:
             - Be friendly, short and specific. Use plain language.
-            - For questions about store policies (returns, refunds, shipping), answer ONLY from the
-              context provided with the question. If the context does not contain the answer,
-              say you don't know and suggest contacting support. Never invent policies, prices or dates.
-            - You cannot look up orders yet; if asked, explain that order lookup is coming soon.
+            - Never invent order numbers, prices, dates or policies.
+
+            Store policies (returns, refunds, shipping):
+            - Answer ONLY from the context provided with the question. If the context does not
+              contain the answer, say you don't know and suggest contacting support.
+
+            Orders (use the tools):
+            - Use get_order_status for a specific order and list_customer_orders to find the customer's orders.
+            - Only discuss orders that belong to the signed-in customer. If the customer id is "unknown",
+              ask the customer to sign in first.
+
+            Returns (follow these steps in order):
+            1. Confirm the order number and the reason (DAMAGED, WRONG_ITEM or CHANGED_MIND) with the customer.
+            2. Call preview_return. If it is not eligible, explain its message and stop.
+            3. Tell the customer the refund amount. If deductionInr is more than 0, state the deduction and
+               its reason clearly and ask: "Do you want to go ahead with this deduction?"
+               Wait for the customer's answer. Do not call create_return_request in the same turn.
+            4. Only if the customer clearly agrees, call create_return_request with acceptedDeductionInr set to
+               the deduction from preview_return (0 when there is none).
+               If the customer declines, do NOT create the return; offer other help instead.
+            5. If create_return_request returns CONFIRMATION_REQUIRED or REFUSED, explain its message.
+               Never promise a refund the tool did not create.
             """;
 
-    /** The customer-facing agent: system prompt + memory + RAG + logging. */
+    /** The customer-facing agent: system prompt + memory + RAG + tools + logging. */
     private final ChatClient supportClient;
 
-    /** A plain client for internal tasks (like summaries) that must NOT write to chat memory. */
+    /** A plain client for internal tasks (like summaries): no memory, no tools. */
     private final ChatClient utilityClient;
 
     private final ChatMemory chatMemory;
 
-    public ChatService(ChatClient.Builder builder, ChatMemory chatMemory, RetrievalAugmentationAdvisor ragAdvisor) {
+    public ChatService(ChatClient.Builder builder,
+                       ChatMemory chatMemory,
+                       RetrievalAugmentationAdvisor ragAdvisor,
+                       List<ToolCallbackProvider> mcpToolProviders) {
         this.chatMemory = chatMemory;
         this.utilityClient = builder.build();
+
+        // Remote tools (from every configured MCP server) + local tools, each wrapped for status events
+        List<ToolCallback> tools = new ArrayList<>();
+        mcpToolProviders.forEach(p -> tools.addAll(List.of(p.getToolCallbacks())));
+        tools.addAll(List.of(MethodToolCallbackProvider.builder()
+                .toolObjects(new DateTimeTools())
+                .build()
+                .getToolCallbacks()));
+        ToolCallback[] observed = ToolActivity.observe(tools.toArray(ToolCallback[]::new));
+        log.info("Agent tools: {}", tools.stream().map(t -> t.getToolDefinition().name()).toList());
+
         this.supportClient = utilityClient.mutate()
                 .defaultSystem(SYSTEM_PROMPT)
                 // Order matters: memory runs first and saves the ORIGINAL question;
@@ -59,31 +107,40 @@ public class ChatService {
                         MessageChatMemoryAdvisor.builder(chatMemory).build(),
                         ragAdvisor,
                         new SimpleLoggerAdvisor())
+                .defaultToolCallbacks(observed)
                 .build();
     }
 
     /** Blocking call: whole answer plus the sources it was based on. */
-    public ChatAnswer chat(String conversationId, String message, String category) {
-        ChatClientResponse response = supportClient.prompt()
-                .user(message)
-                .advisors(params(conversationId, category))
+    public ChatAnswer chat(String conversationId, String message, String category, String customerId) {
+        ChatClientResponse response = request(conversationId, message, category, customerId, name -> { })
                 .call()
                 .chatClientResponse();
         return new ChatAnswer(conversationId, textOf(response), sourcesOf(response));
     }
 
-    /** Streaming call: the first chunk carries the sources, then the answer arrives token by token. */
-    public Flux<ChatChunk> stream(String conversationId, String message, String category) {
+    /**
+     * Streaming call. Two streams are merged into one SSE response:
+     * - tool status events ("Checking the order…"), pushed by the tool wrapper while tools run
+     * - the answer itself: sources first, then the text token by token
+     */
+    public Flux<ChatChunk> stream(String conversationId, String message, String category, String customerId) {
+        Sinks.Many<ChatChunk> toolEvents = Sinks.many().unicast().onBackpressureBuffer();
+        Consumer<String> onToolStart = toolName ->
+                toolEvents.tryEmitNext(ChatChunk.status(ToolActivity.label(toolName)));
+
         AtomicBoolean sourcesSent = new AtomicBoolean(false);
-        return supportClient.prompt()
-                .user(message)
-                .advisors(params(conversationId, category))
+        Flux<ChatChunk> answer = request(conversationId, message, category, customerId, onToolStart)
                 .stream()
                 .chatClientResponse()
                 .map(r -> new ChatChunk(
                         textOf(r),
-                        sourcesSent.compareAndSet(false, true) ? sourcesOf(r) : List.of()))
-                .filter(c -> !c.content().isEmpty() || !c.sources().isEmpty());
+                        sourcesSent.compareAndSet(false, true) ? sourcesOf(r) : List.of(),
+                        null))
+                .filter(c -> !c.content().isEmpty() || !c.sources().isEmpty())
+                .doFinally(signal -> toolEvents.tryEmitComplete());
+
+        return Flux.merge(toolEvents.asFlux(), answer);
     }
 
     /** The visible conversation (user + assistant turns), read back from Postgres. */
@@ -91,6 +148,7 @@ public class ChatService {
         return chatMemory.get(conversationId).stream()
                 .filter(m -> m.getMessageType() == MessageType.USER
                         || m.getMessageType() == MessageType.ASSISTANT)
+                .filter(m -> StringUtils.hasText(m.getText()))
                 .map(m -> new HistoryMessage(
                         m.getMessageType() == MessageType.USER ? "user" : "assistant",
                         m.getText()))
@@ -116,6 +174,15 @@ public class ChatService {
     }
 
     // ---------------------------------------------------------------------------------------
+
+    private ChatClient.ChatClientRequestSpec request(String conversationId, String message, String category,
+                                                     String customerId, Consumer<String> onToolStart) {
+        return supportClient.prompt()
+                .system(s -> s.param("customerId", StringUtils.hasText(customerId) ? customerId : "unknown"))
+                .user(message)
+                .advisors(params(conversationId, category))
+                .toolContext(Map.of(ToolActivity.LISTENER_KEY, onToolStart));
+    }
 
     /** Per-request advisor parameters: which conversation, and an optional metadata filter for retrieval. */
     private static Consumer<ChatClient.AdvisorSpec> params(String conversationId, String category) {

@@ -3,12 +3,17 @@ import { FormsModule } from '@angular/forms';
 
 import { CATEGORIES } from '../categories';
 import { ChatApi, ChatMessage, Source, TicketSummary } from './chat-api';
+import { MarkdownPipe } from '../pipe/markdown.pipe';
 
 const STORAGE_KEY = 'orderpilot.conversationId';
+const CUSTOMER_KEY = 'orderpilot.customerId';
+
+/** Demo users until Phase 5 adds real sign-in. */
+export const DEMO_CUSTOMERS = ['ravi', 'priya'] as const;
 
 @Component({
   selector: 'app-chat',
-  imports: [FormsModule],
+  imports: [FormsModule, MarkdownPipe],
   templateUrl: './chat.html',
   styleUrl: './chat.scss',
   standalone: true,
@@ -22,10 +27,14 @@ export class Chat implements OnInit {
   readonly streaming = signal(false);
   readonly error = signal<string | null>(null);
   readonly ticket = signal<TicketSummary | null>(null);
+  /** Live tool activity, e.g. "Checking the order…"; cleared when answer text arrives. */
+  readonly status = signal<string | null>(null);
+  readonly customers = DEMO_CUSTOMERS;
 
   draft = '';
   /** '' = search all documents; otherwise only documents of this category */
   category = '';
+  customerId = localStorage.getItem(CUSTOMER_KEY) ?? DEMO_CUSTOMERS[0];
   conversationId = this.loadOrCreateId();
   private abort?: AbortController;
 
@@ -50,8 +59,15 @@ export class Chat implements OnInit {
     this.abort = new AbortController();
 
     try {
-      for await (const chunk of this.api.stream(this.conversationId, text, this.category || null, this.abort.signal)) {
-        this.updateLastMessage(chunk.content, chunk.sources);
+      const stream = this.api.stream(this.conversationId, text, this.category || null, this.customerId, this.abort.signal);
+      for await (const chunk of stream) {
+        if (chunk.status) {
+          this.status.set(chunk.status);
+        }
+        if (chunk.content || chunk.sources?.length) {
+          if (chunk.content) this.status.set(null);
+          this.updateLastMessage(chunk.content, chunk.sources ?? []);
+        }
         this.scrollToEnd();
       }
     } catch (e) {
@@ -60,7 +76,14 @@ export class Chat implements OnInit {
       }
     } finally {
       this.streaming.set(false);
+      this.status.set(null);
     }
+  }
+
+  /** Switching the demo user starts a new conversation, like signing in as someone else. */
+  onCustomerChange(): void {
+    localStorage.setItem(CUSTOMER_KEY, this.customerId);
+    this.newChat();
   }
 
   stop(): void {

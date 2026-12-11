@@ -7,11 +7,11 @@ import { CATEGORIES } from '../categories';
 import { DocumentInfo, DocumentsApi } from './documents-api';
 
 @Component({
+  standalone: true,
   selector: 'app-documents',
   imports: [FormsModule, DatePipe, DecimalPipe],
   templateUrl: './documents.html',
   styleUrl: './documents.scss',
-  standalone: true,
 })
 export class Documents implements OnInit {
   private readonly api = inject(DocumentsApi);

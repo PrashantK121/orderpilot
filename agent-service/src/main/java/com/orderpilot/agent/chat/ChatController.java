@@ -36,13 +36,13 @@ public class ChatController {
 
     @PostMapping
     public ChatAnswer chat(@Valid @RequestBody ChatRequest request) {
-        return chatService.chat(request.conversationId(), request.message(), request.category());
+        return chatService.chat(request.conversationId(), request.message(), request.category(), request.customerId());
     }
 
-    /** Server-Sent Events: each event's data is {"content":"...","sources":[...]}. */
+    /** Server-Sent Events: each event's data is {"content":"...","sources":[...],"status":"..."}. */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ChatChunk> stream(@Valid @RequestBody ChatRequest request) {
-        return chatService.stream(request.conversationId(), request.message(), request.category());
+        return chatService.stream(request.conversationId(), request.message(), request.category(), request.customerId());
     }
 
     @GetMapping("/{conversationId}/history")

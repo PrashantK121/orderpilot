@@ -32,7 +32,26 @@ public final class OrderModels {
 
     public enum ReturnReason { DAMAGED, WRONG_ITEM, CHANGED_MIND }
 
-    /** Result of a return request: either created, or refused with the reason (never an exception for business rules). */
+    /**
+     * What a return WOULD look like, without creating it. The agent shows this to the customer
+     * (refund amount and any deduction) before asking for confirmation.
+     */
+    public record ReturnPreview(
+            boolean eligible,
+            String orderNumber,
+            ReturnReason reason,
+            BigDecimal orderTotalInr,
+            BigDecimal deductionInr,
+            String deductionReason,
+            BigDecimal refundAmountInr,
+            boolean deductionMustBeAccepted,
+            String message) {
+    }
+
+    /**
+     * Result of a return request (never an exception for business rules). status is one of:
+     * REQUESTED (created), REFUSED (not allowed), CONFIRMATION_REQUIRED (deduction not accepted yet).
+     */
     public record ReturnRequestResult(
             boolean created,
             UUID returnId,
@@ -43,6 +62,10 @@ public final class OrderModels {
 
         static ReturnRequestResult refused(String orderNumber, String message) {
             return new ReturnRequestResult(false, null, orderNumber, "REFUSED", null, message);
+        }
+
+        static ReturnRequestResult confirmationRequired(String orderNumber, String message) {
+            return new ReturnRequestResult(false, null, orderNumber, "CONFIRMATION_REQUIRED", null, message);
         }
     }
 }

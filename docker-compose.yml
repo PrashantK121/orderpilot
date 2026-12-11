@@ -89,13 +89,18 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
       STORAGE_ENDPOINT: http://rustfs:9000
+      ORDERS_MCP_URL: http://order-mcp-server:8081
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
     # No host port: replicas are reached only through nginx
+    # The MCP client connects at startup; if order-mcp-server isn't ready yet, restart and retry
+    restart: on-failure
     depends_on:
       postgres:
         condition: service_healthy
       rustfs:
+        condition: service_started
+      order-mcp-server:
         condition: service_started
 
   order-mcp-server:

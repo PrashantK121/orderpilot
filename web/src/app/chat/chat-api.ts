@@ -19,6 +19,8 @@ export interface ChatMessage {
 export interface ChatChunk {
   content: string;
   sources: Source[];
+  /** What the agent is doing, e.g. "Checking the order…" (tool calls). */
+  status: string | null;
 }
 
 export interface TicketSummary {
@@ -36,18 +38,20 @@ export class ChatApi {
   /**
    * Streams the answer from POST /api/chat/stream.
    * EventSource only supports GET, so we read the SSE stream with fetch.
-   * Each event is `data:{"content":"...","sources":[...]}`; the first one carries the sources.
+   * Each event is `data:{"content":"...","sources":[...],"status":"..."}`.
+   * Status events arrive while tools run; the first answer chunk carries the sources.
    */
   async *stream(
     conversationId: string,
     message: string,
     category: string | null,
+    customerId: string | null,
     signal?: AbortSignal,
   ): AsyncGenerator<ChatChunk> {
     const res = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ conversationId, message, category }),
+      body: JSON.stringify({ conversationId, message, category, customerId }),
       signal,
     });
     if (!res.ok || !res.body) {

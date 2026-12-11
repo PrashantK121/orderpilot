@@ -18,11 +18,18 @@ public final class ChatDtos {
     /** Lowercase words with dashes, e.g. "returns-policy". Also keeps filter expressions injection-safe. */
     public static final String CATEGORY_REGEX = "^[a-z][a-z-]{1,39}$";
 
-    /** category is optional: when set, retrieval only searches documents of that category. */
+    /** Demo customer id (e.g. "ravi"). Phase 5 replaces this with the user from the OAuth token. */
+    public static final String CUSTOMER_REGEX = "^[a-z]{2,30}$";
+
+    /**
+     * category is optional: when set, retrieval only searches documents of that category.
+     * customerId is optional and TEMPORARY: until Phase 5 the UI says who is "signed in".
+     */
     public record ChatRequest(
             @NotBlank @Pattern(regexp = UUID_REGEX) String conversationId,
             @NotBlank @Size(max = 4000) String message,
-            @Pattern(regexp = CATEGORY_REGEX) String category) {
+            @Pattern(regexp = CATEGORY_REGEX) String category,
+            @Pattern(regexp = CUSTOMER_REGEX) String customerId) {
     }
 
     public record ChatAnswer(String conversationId, String answer, List<Source> sources) {
@@ -30,9 +37,15 @@ public final class ChatDtos {
 
     /**
      * One streamed piece of the answer, sent as JSON so spaces and newlines survive SSE.
-     * The first chunk carries the sources (citations); later chunks have an empty list.
+     * - content: next piece of the answer text
+     * - sources: citations (on the first answer chunk only)
+     * - status:  what the agent is doing right now, e.g. "Checking the order…" (tool calls)
      */
-    public record ChatChunk(String content, List<Source> sources) {
+    public record ChatChunk(String content, List<Source> sources, String status) {
+
+        public static ChatChunk status(String status) {
+            return new ChatChunk("", List.of(), status);
+        }
     }
 
     /** A retrieved chunk shown to the user as a citation. */

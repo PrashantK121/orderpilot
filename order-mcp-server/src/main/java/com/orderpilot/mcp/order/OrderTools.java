@@ -1,7 +1,9 @@
 package com.orderpilot.mcp.order;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 
@@ -12,12 +14,18 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.orderpilot.mcp.order.OrderModels.OrderDetails;
 import com.orderpilot.mcp.order.OrderModels.OrderSummary;
+import com.orderpilot.mcp.order.OrderModels.ReturnPreview;
 import com.orderpilot.mcp.order.OrderModels.ReturnReason;
 import com.orderpilot.mcp.order.OrderModels.ReturnRequestResult;
 
 /**
  * MCP tools. Each @McpTool method becomes a tool; Spring AI builds its JSON schema
  * from the method parameters and @McpToolParam descriptions.
+ *
+ * Returns are a two-step flow enforced HERE, not just in the agent's prompt:
+ *   1. preview_return         -> eligibility, refund and any deduction (no changes)
+ *   2. create_return_request  -> refused with CONFIRMATION_REQUIRED unless the customer's accepted
+ *                                deduction matches the current deduction exactly
  *
  * Phase 5 note: customerId is a parameter only for now. Once OAuth is in place the customer
  * comes from the access token, so the model can never ask for another customer's orders.
@@ -50,38 +58,88 @@ public class OrderTools {
         return orders.findByCustomer(customerId.strip().toLowerCase());
     }
 
+    @McpTool(name = "preview_return",
+            description = """
+                    Check whether an order can be returned for a reason and what the customer would get back:
+                    refund amount and any deduction (e.g. return shipping fee). Changes nothing.
+                    Always call this before create_return_request and tell the customer the result.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, idempotentHint = true))
+    public ReturnPreview previewReturn(
+            @McpToolParam(description = "Order number, for example OP-1043", required = true) String orderNumber,
+            @McpToolParam(description = "Why the item is returned: DAMAGED, WRONG_ITEM or CHANGED_MIND",
+                    required = true) ReturnReason reason) {
+
+        String number = normalise(orderNumber);
+        OrderDetails order = orders.findByNumber(number).orElse(null);
+        Optional<String> refusal = refusal(order, number, reason);
+        if (refusal.isPresent()) {
+            return new ReturnPreview(false, number, reason, order == null ? null : order.totalInr(),
+                    null, null, null, false, refusal.get());
+        }
+
+        BigDecimal deduction = returnPolicy.deduction(reason);
+        BigDecimal refund = returnPolicy.refundAmount(order, reason);
+        boolean mustAccept = deduction.signum() > 0;
+        String message = mustAccept
+                ? "Eligible. %s INR will be deducted (%s), so the refund is %s INR. The customer must accept this deduction before the return is created."
+                        .formatted(deduction, returnPolicy.deductionReason(reason), refund)
+                : "Eligible. Full refund of %s INR, nothing is deducted.".formatted(refund);
+        return new ReturnPreview(true, number, reason, order.totalInr(), deduction,
+                returnPolicy.deductionReason(reason), refund, mustAccept, message);
+    }
+
     @McpTool(name = "create_return_request",
             description = """
-                    Create a return request for a delivered order. Checks the return policy (return window,
-                    damage reporting window) and calculates the refund. Only call this after the customer
-                    has clearly asked to return the order and given the reason.""",
+                    Create a return request. Only call this after preview_return, after telling the customer the
+                    refund and any deduction, and after the customer has explicitly agreed.
+                    If preview_return showed a deduction, pass that exact amount in acceptedDeductionInr;
+                    otherwise the request is refused with status CONFIRMATION_REQUIRED.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true))
     @Transactional
     public ReturnRequestResult createReturnRequest(
             @McpToolParam(description = "Order number, for example OP-1043", required = true) String orderNumber,
             @McpToolParam(description = "Why the item is returned: DAMAGED, WRONG_ITEM or CHANGED_MIND",
                     required = true) ReturnReason reason,
+            @McpToolParam(description = "The deduction in INR the customer explicitly accepted (from preview_return). "
+                    + "Use 0 when there is no deduction.", required = false) BigDecimal acceptedDeductionInr,
             @McpToolParam(description = "Optional extra details from the customer", required = false) String details) {
 
         String number = normalise(orderNumber);
         OrderDetails order = orders.findByNumber(number).orElse(null);
-        if (order == null) {
-            return ReturnRequestResult.refused(number, "No order found with number " + number + ".");
-        }
-        if (orders.returnExists(number)) {
-            return ReturnRequestResult.refused(number, "A return request already exists for this order.");
-        }
-
-        var refusal = returnPolicy.refusalReason(order, reason, LocalDate.now());
+        Optional<String> refusal = refusal(order, number, reason);
         if (refusal.isPresent()) {
             return ReturnRequestResult.refused(number, refusal.get());
         }
 
+        // Consent check: a deduction must have been accepted, and for the CURRENT amount
+        // (protects against the fee changing between preview and confirmation).
+        BigDecimal deduction = returnPolicy.deduction(reason);
+        if (deduction.signum() > 0
+                && (acceptedDeductionInr == null || acceptedDeductionInr.compareTo(deduction) != 0)) {
+            return ReturnRequestResult.confirmationRequired(number,
+                    "Not created. The customer has not accepted the %s INR deduction (%s). Tell them the refund would be %s INR and ask whether to proceed."
+                            .formatted(deduction, returnPolicy.deductionReason(reason),
+                                    returnPolicy.refundAmount(order, reason)));
+        }
+
         UUID id = UUID.randomUUID();
-        var refund = returnPolicy.refundAmount(order, reason);
+        BigDecimal refund = returnPolicy.refundAmount(order, reason);
         orders.insertReturn(id, number, reason, details, refund);
         return new ReturnRequestResult(true, id, number, "REQUESTED", refund,
                 "Return request created. A prepaid return label will be emailed within 24 hours.");
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    /** Shared eligibility checks for preview and create. Empty = allowed. */
+    private Optional<String> refusal(OrderDetails order, String number, ReturnReason reason) {
+        if (order == null) {
+            return Optional.of("No order found with number " + number + ".");
+        }
+        if (orders.returnExists(number)) {
+            return Optional.of("A return request already exists for this order.");
+        }
+        return returnPolicy.refusalReason(order, reason, LocalDate.now());
     }
 
     private static String normalise(String orderNumber) {

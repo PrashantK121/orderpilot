@@ -2,6 +2,14 @@
   <header class="bar">
     <h1>Support chat</h1>
     <div class="actions">
+      <label class="who">
+        Signed in as
+        <select name="customer" [(ngModel)]="customerId" (ngModelChange)="onCustomerChange()" [disabled]="streaming()">
+          @for (c of customers; track c) {
+            <option [value]="c">{{ c }}</option>
+          }
+        </select>
+      </label>
       <button type="button" (click)="summarize()" [disabled]="streaming() || messages().length === 0">
         Create ticket
       </button>
@@ -16,7 +24,11 @@
     @for (m of messages(); track $index) {
       <div class="msg" [class.user]="m.role === 'user'" [class.assistant]="m.role === 'assistant'">
         <div class="bubble">
-          {{ m.content }}
+          @if (m.role === 'assistant') {
+            <div class="md" [innerHTML]="m.content | markdown"></div>
+          } @else {
+            {{ m.content }}
+          }
           @if (streaming() && $last && m.role === 'assistant') {
             <span class="cursor">▍</span>
           }
@@ -32,6 +44,10 @@
           }
         </div>
       </div>
+    }
+
+    @if (status(); as s) {
+      <p class="status">⚙ {{ s }}</p>
     }
 
     @if (ticket(); as t) {

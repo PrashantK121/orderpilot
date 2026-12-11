@@ -1,11 +1,12 @@
 package com.orderpilot.agent.rag;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -46,7 +47,7 @@ class RagEvaluationTest {
 
         for (String q : questions) {
             // Fresh conversation per question so memory doesn't influence the result
-            String answer = chatService.chat(UUID.randomUUID().toString(), q, null).answer();
+            String answer = chatService.chat(UUID.randomUUID().toString(), q, null, null).answer();
             List<Document> context = vectorStore.similaritySearch(
                     SearchRequest.builder().query(q).topK(4).build());
 

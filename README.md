@@ -267,3 +267,52 @@ curl -X DELETE localhost:8081/actuator/caches/appRules
 # OP-1043 (electronics, delivered 10 days ago) is now refused; read policy://returns in Inspector: it says 5 days.
 # Set it back to 15 afterwards.
 ```
+
+## Phase 4 — MCP client and tool calling
+
+### What changed
+- `agent-service` is now an **MCP client** of `order-mcp-server` (`spring-ai-starter-mcp-client`, connection `orders` → `ORDERS_MCP_URL`, endpoint `/mcp`).
+- The agent's tools = the 3 remote MCP tools + 1 local `@Tool` (`get_current_date`). The startup log lists them: `Agent tools: [...]`.
+- Tool calls are shown live in the chat ("⚙ Checking the order…"): every tool is wrapped, and the wrapper pushes a status event into the SSE stream. The wrapper removes its listener from the ToolContext before calling the MCP server (Spring AI otherwise sends ToolContext entries as MCP metadata).
+- Temporary demo sign-in: "Signed in as ravi / priya" in the chat header; the id goes into the system prompt. **Phase 5 replaces this with the OAuth token.**
+- Compose: `agent-service` waits for `order-mcp-server` and restarts until the MCP connection succeeds.
+
+### Run order (IDE)
+Start `order-mcp-server` first, then `agent-service` (it connects to the MCP server at startup).
+
+### Test
+```bash
+ID=$(uuidgen)
+chat() { curl -s -X POST localhost:8080/api/chat -H 'Content-Type: application/json' \
+  -d "{\"conversationId\":\"$ID\",\"customerId\":\"ravi\",\"message\":\"$1\"}"; echo; }
+
+chat "Where is my order OP-1042?"                 # get_order_status: SHIPPED, carrier, tracking
+chat "What orders do I have?"                      # list_customer_orders
+chat "I want to return OP-1043, I changed my mind" # agent asks to confirm (no tool call yet)
+chat "Yes, please go ahead"                        # create_return_request: created, refund 7,900
+chat "And return OP-1044 too, changed my mind"    # then confirm: refused (outside 30 days)
+chat "How long do card refunds take?"              # RAG answer with sources (no tool)
+```
+In the UI, watch the "⚙ …" status line while tools run. In the `order-mcp-server` log you can see the incoming calls.
+
+### Done when
+- [ ] Startup log shows 4 tools
+- [ ] Order questions are answered from `orders_db` via MCP
+- [ ] Returns: the agent confirms first, then the server's rules decide (created vs refused)
+- [ ] Policy questions still use RAG with sources
+- [ ] The UI shows tool status while it works
+- [ ] With 2 agent + 2 MCP replicas (`--scale agent-service=2 --scale order-mcp-server=2`) everything still works
+
+### Phase 4 follow-up — confirm deductions before creating a return
+- New MCP tool `preview_return` (read-only): eligibility, refund, deduction, `deductionMustBeAccepted`.
+- `create_return_request` has a new parameter `acceptedDeductionInr`. If there is a deduction and this does not equal the current deduction, the server returns `CONFIRMATION_REQUIRED` and creates nothing.
+- The agent's prompt now follows: confirm order + reason → preview → state refund and deduction, ask → create only after a clear yes.
+
+Test (delete OP-1043's return first if you already created one:
+`docker compose exec postgres psql -U orderpilot -d orders_db -c "delete from return_requests where order_number='OP-1043';"`)
+```bash
+chat "I want to return OP-1043, I changed my mind"   # preview: 99 INR deducted, refund 7,900, asks to confirm
+chat "No, forget it"                                  # no return created
+chat "Actually yes, I accept the 99 INR deduction"   # create_return_request(acceptedDeductionInr=99.00) -> REQUESTED
+```
+Server-side check without the agent (MCP Inspector or curl): call `create_return_request` for a CHANGED_MIND return without `acceptedDeductionInr` → `CONFIRMATION_REQUIRED`.
