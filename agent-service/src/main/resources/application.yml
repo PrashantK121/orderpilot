@@ -34,7 +34,7 @@ spring:
       api-key: ${GROQ_API_KEY}
       base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
       chat:
-        model: ${GROQ_MODEL:qwen/qwen3.8-27b}
+        model: ${GROQ_MODEL:openai/gpt-oss-120b}
 
     # Embeddings: Gemini Developer API
     google:

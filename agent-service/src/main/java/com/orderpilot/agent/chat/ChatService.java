@@ -17,6 +17,7 @@ import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.tool.ToolCallback;
@@ -108,6 +109,8 @@ public class ChatService {
                         ragAdvisor,
                         new SimpleLoggerAdvisor())
                 .defaultToolCallbacks(observed)
+                .defaultOptions(OpenAiChatOptions.builder()
+                    .replayReasoningContent(false))
                 .build();
     }
 
@@ -133,11 +136,17 @@ public class ChatService {
         Flux<ChatChunk> answer = request(conversationId, message, category, customerId, onToolStart)
                 .stream()
                 .chatClientResponse()
-                .map(r -> new ChatChunk(
+                .map(r -> ChatChunk.text(
                         textOf(r),
-                        sourcesSent.compareAndSet(false, true) ? sourcesOf(r) : List.of(),
-                        null))
+                        sourcesSent.compareAndSet(false, true) ? sourcesOf(r) : List.of()))
                 .filter(c -> !c.content().isEmpty() || !c.sources().isEmpty())
+                // Never leave the client waiting: turn any failure into a final "error" event.
+                // (Without this, the error happens after the SSE response has started, Spring can't
+                //  write an error body any more, and the browser keeps waiting.)
+                .onErrorResume(e -> {
+                    log.warn("Chat stream failed for conversation {}: {}", conversationId, e.toString());
+                    return Flux.just(ChatChunk.error(userMessageFor(e)));
+                })
                 .doFinally(signal -> toolEvents.tryEmitComplete());
 
         return Flux.merge(toolEvents.asFlux(), answer);
@@ -182,6 +191,18 @@ public class ChatService {
                 .user(message)
                 .advisors(params(conversationId, category))
                 .toolContext(Map.of(ToolActivity.LISTENER_KEY, onToolStart));
+    }
+
+    /** A short, safe message for the UI; details stay in the log. */
+    private static String userMessageFor(Throwable e) {
+        String text = String.valueOf(e.getMessage()) + " " + String.valueOf(e.getCause());
+        if (text.contains("Failed to call a function") || text.contains("tool_use_failed")) {
+            return "The assistant had trouble using one of its tools. Please send your message again.";
+        }
+        if (text.contains("429") || text.toLowerCase().contains("rate limit")) {
+            return "The assistant is busy right now (rate limit). Please try again in a few seconds.";
+        }
+        return "Something went wrong while answering. Please try again.";
     }
 
     /** Per-request advisor parameters: which conversation, and an optional metadata filter for retrieval. */

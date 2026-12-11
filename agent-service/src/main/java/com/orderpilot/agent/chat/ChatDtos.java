@@ -40,11 +40,21 @@ public final class ChatDtos {
      * - content: next piece of the answer text
      * - sources: citations (on the first answer chunk only)
      * - status:  what the agent is doing right now, e.g. "Checking the order…" (tool calls)
+     * - error:   set on the final event when the answer failed
      */
-    public record ChatChunk(String content, List<Source> sources, String status) {
+    public record ChatChunk(String content, List<Source> sources, String status, String error) {
+
+        public static ChatChunk text(String content, List<Source> sources) {
+            return new ChatChunk(content, sources, null, null);
+        }
 
         public static ChatChunk status(String status) {
-            return new ChatChunk("", List.of(), status);
+            return new ChatChunk("", List.of(), status, null);
+        }
+
+        /** Last event of a failed stream: lets the UI stop waiting and show the problem. */
+        public static ChatChunk error(String error) {
+            return new ChatChunk("", List.of(), null, error);
         }
     }
 

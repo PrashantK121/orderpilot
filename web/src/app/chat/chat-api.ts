@@ -21,6 +21,8 @@ export interface ChatChunk {
   sources: Source[];
   /** What the agent is doing, e.g. "Checking the order…" (tool calls). */
   status: string | null;
+  /** Set on the last event when the answer failed. */
+  error: string | null;
 }
 
 export interface TicketSummary {

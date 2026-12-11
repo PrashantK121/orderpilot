@@ -1,6 +1,9 @@
 package com.orderpilot.mcp.rules;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.TreeMap;
 
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
@@ -25,13 +28,34 @@ public class AppRulesCacheEndpoint {
     }
 
     @ReadOperation
-    public Map<Object, Object> cached() {
+    public CacheSnapshot cached() {
         Cache cache = cacheManager.getCache(AppRuleRepository.CACHE);
         if (cache == null) {
-            return Map.of();
+            return new CacheSnapshot(null, Map.of());
         }
         @SuppressWarnings("unchecked")
         var caffeine = (com.github.benmanes.caffeine.cache.Cache<Object, Object>) cache.getNativeCache();
-        return new TreeMap<>(caffeine.asMap());
+        var expiration = caffeine.policy().expireAfterWrite();
+        String configuredTtl = expiration
+                .map(policy -> Duration.ofNanos(policy.getExpiresAfter(TimeUnit.NANOSECONDS)).toString())
+                .orElse(null);
+        Map<Object, CachedEntry> entries = new TreeMap<>();
+        caffeine.asMap().forEach((key, value) -> {
+            String expiresIn = expiration.flatMap(policy -> {
+                var age = policy.ageOf(key, TimeUnit.NANOSECONDS);
+                if (age.isEmpty()) {
+                    return Optional.empty();
+                }
+                long remainingNanos = Math.max(
+                        0, policy.getExpiresAfter(TimeUnit.NANOSECONDS) - age.getAsLong());
+                return Optional.of(Duration.ofNanos(remainingNanos).toString());
+            }).orElse(null);
+            entries.put(key, new CachedEntry(value, expiresIn));
+        });
+        return new CacheSnapshot(configuredTtl, entries);
     }
+
+    public record CacheSnapshot(String configuredTtl, Map<Object, CachedEntry> entries) {}
+
+    public record CachedEntry(Object value, String expiresIn) {}
 }

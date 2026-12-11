@@ -61,6 +61,11 @@ export class Chat implements OnInit {
     try {
       const stream = this.api.stream(this.conversationId, text, this.category || null, this.customerId, this.abort.signal);
       for await (const chunk of stream) {
+        if (chunk.error) {
+          this.error.set(chunk.error);
+          this.dropEmptyAnswer();
+          break;
+        }
         if (chunk.status) {
           this.status.set(chunk.status);
         }
@@ -124,6 +129,14 @@ export class Chat implements OnInit {
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
+    });
+  }
+
+  /** Remove the placeholder assistant bubble if the answer failed before any text arrived. */
+  private dropEmptyAnswer(): void {
+    this.messages.update((m) => {
+      const last = m[m.length - 1];
+      return last?.role === 'assistant' && !last.content ? m.slice(0, -1) : m;
     });
   }
 

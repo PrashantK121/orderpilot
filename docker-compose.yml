@@ -85,7 +85,7 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
       GROQ_API_KEY: ${GROQ_API_KEY}
       GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
-      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
       STORAGE_ENDPOINT: http://rustfs:9000
