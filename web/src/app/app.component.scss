@@ -1,0 +1,26 @@
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 48px;
+  padding: 0 20px;
+  background: #111827;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  .brand {
+    color: #fff;
+    font-weight: 600;
+    margin-right: 12px;
+  }
+
+  a {
+    color: #9ca3af;
+    text-decoration: none;
+    font-size: 14px;
+
+    &.active,
+    &:hover {
+      color: #fff;
+    }
+  }
+}

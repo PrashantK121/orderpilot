@@ -1,0 +1,128 @@
+# Local infrastructure for OrderPilot.
+# Infra: Postgres + pgvector, Redis, Kafka, RustFS (S3-compatible object storage).
+# Apps (profile "apps"): agent-service replicas + nginx. Later: Zipkin/Grafana (Phase 7).
+name: orderpilot
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: orderpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
+      POSTGRES_DB: orderpilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs only the first time the volume is created
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orderpilot -d orderpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    # Single-node KRaft broker (no ZooKeeper)
+    image: apache/kafka:4.0.0
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # PLAINTEXT = your laptop (localhost:9092); INTERNAL = other containers (kafka:29092)
+      KAFKA_LISTENERS: PLAINTEXT://:9092,INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # 3 partitions = up to 3 ingestion-worker pods in parallel later
+      KAFKA_NUM_PARTITIONS: 3
+
+  rustfs:
+    # S3-compatible object storage for local dev (MinIO no longer publishes images).
+    # The app only talks the S3 API, so on AWS this is simply replaced by real S3.
+    image: rustfs/rustfs:latest
+    ports:
+      - "9010:9000"   # S3 API  (host 9010, because auth-server uses 9000)
+      - "9011:9001"   # web console: http://localhost:9011
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
+      RUSTFS_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
+    volumes:
+      - rustfsdata:/data
+
+  # ---------- Application services (profile "apps") ----------
+  # Infra only:        docker compose up -d
+  # Infra + apps:      docker compose --profile apps up -d --build --scale agent-service=2 --scale order-mcp-server=2
+  agent-service:
+    profiles: ["apps"]
+    build:
+      context: .
+      dockerfile: agent-service/Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/agent_db
+      DB_USER: orderpilot
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+      STORAGE_ENDPOINT: http://rustfs:9000
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
+    # No host port: replicas are reached only through nginx
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+
+  order-mcp-server:
+    profiles: ["apps"]
+    build:
+      context: .
+      dockerfile: order-mcp-server/Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/orders_db
+      DB_USER: orderpilot
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
+    # No host port: reached through nginx at http://localhost:8080/mcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  nginx:
+    profiles: ["apps"]
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - agent-service
+      - order-mcp-server
+
+volumes:
+  pgdata:
+  rustfsdata:

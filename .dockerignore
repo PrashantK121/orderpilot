@@ -1,0 +1,6 @@
+**/target
+web
+.env
+.git
+.idea
+*.iml

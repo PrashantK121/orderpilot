@@ -1,0 +1,48 @@
+server:
+  port: 8081
+  shutdown: graceful
+
+spring:
+  application:
+    name: order-mcp-server
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/orders_db}
+    username: ${DB_USER:orderpilot}
+    password: ${DB_PASSWORD:orderpilot}
+
+  sql:
+    init:
+      # schema.sql + data.sql (sample orders). Both are safe to run on every start.
+      mode: always
+
+  cache:
+    cache-names: appRules
+    # Business rules change rarely: each pod caches them for 5 minutes.
+    # A changed row is picked up by every pod within 5 minutes (or at once via DELETE /actuator/caches/appRules).
+    caffeine:
+      spec: maximumSize=500,expireAfterWrite=5m,recordStats
+
+  ai:
+    mcp:
+      server:
+        # STATELESS: no session kept in the pod, so any replica can answer any request.
+        # Trade-off: no server-to-client calls (sampling, elicitation, ping). We don't need them.
+        protocol: STATELESS
+        name: orderpilot-orders
+        version: 0.1.0
+        type: SYNC
+        instructions: >
+          Order tools for the OrderPilot store: look up orders, list a customer's orders
+          and create return requests. Order numbers look like OP-1042.
+        # The MCP endpoint is /mcp by default
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,caches,apprules,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true

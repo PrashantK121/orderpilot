@@ -1,0 +1,8 @@
+{
+	"mcpServers": {
+		"my-mcp-server-c6ce70f0": {
+			"url": "http://localhost:8080/mcp",
+			"type": "http"
+		}
+	}
+}

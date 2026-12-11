@@ -1,0 +1,79 @@
+<div class="page">
+  <header class="bar">
+    <h1>Support chat</h1>
+    <div class="actions">
+      <button type="button" (click)="summarize()" [disabled]="streaming() || messages().length === 0">
+        Create ticket
+      </button>
+      <button type="button" (click)="newChat()">New chat</button>
+    </div>
+  </header>
+
+  <main class="messages" #scroller>
+    @if (messages().length === 0) {
+      <p class="empty">Ask about orders, returns, refunds or shipping.</p>
+    }
+    @for (m of messages(); track $index) {
+      <div class="msg" [class.user]="m.role === 'user'" [class.assistant]="m.role === 'assistant'">
+        <div class="bubble">
+          {{ m.content }}
+          @if (streaming() && $last && m.role === 'assistant') {
+            <span class="cursor">▍</span>
+          }
+          @if (m.role === 'assistant' && citations(m.sources).length) {
+            <div class="sources">
+              <span class="label">Sources</span>
+              @for (s of citations(m.sources); track $index) {
+                <span class="chip" [title]="s.excerpt">
+                  {{ s.fileName }}@if (s.page) {, p.{{ s.page }}}
+                </span>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    }
+
+    @if (ticket(); as t) {
+      <section class="ticket">
+        <h2>{{ t.title }}</h2>
+        <p class="meta">{{ t.category }} · {{ t.priority }} priority</p>
+        <p>{{ t.summary }}</p>
+        @if (t.nextSteps.length) {
+          <ul>
+            @for (step of t.nextSteps; track $index) {
+              <li>{{ step }}</li>
+            }
+          </ul>
+        }
+      </section>
+    }
+  </main>
+
+  @if (error()) {
+    <p class="error">{{ error() }}</p>
+  }
+
+  <form class="composer" (ngSubmit)="send()">
+    <select name="category" [(ngModel)]="category" [disabled]="streaming()" title="Search only these documents">
+      <option value="">All documents</option>
+      @for (c of categories; track c.value) {
+        <option [value]="c.value">{{ c.label }}</option>
+      }
+    </select>
+    <textarea
+      name="draft"
+      rows="2"
+      placeholder="Type a message. Enter to send, Shift+Enter for a new line."
+      [(ngModel)]="draft"
+      (keydown.enter)="onEnter($event)"
+      [disabled]="streaming()"></textarea>
+    @if (streaming()) {
+      <button type="button" (click)="stop()">Stop</button>
+    } @else {
+      <button type="submit" [disabled]="!draft.trim()">Send</button>
+    }
+  </form>
+
+  <footer class="id">Conversation {{ conversationId }}</footer>
+</div>

@@ -1,0 +1,11 @@
+# One question per line. All answers are in docs/samples/*.pdf (upload both before running).
+How many days do I have to return a normal item?
+What is the return window for electronics?
+Can I return an item I bought in a clearance sale?
+How long does a card refund take after you receive my return?
+How fast are UPI refunds?
+Who has to approve a refund of 8000 INR?
+What should I do if my item arrives damaged?
+How much is deducted for return shipping if I just changed my mind?
+Is standard delivery free on a 300 INR order?
+What happens if my order is more than 10 business days late?

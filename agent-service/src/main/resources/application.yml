@@ -1,0 +1,98 @@
+server:
+  port: 8080
+  # Let in-flight requests (and streaming answers) finish before a pod stops
+  shutdown: graceful
+
+spring:
+  application:
+    name: agent-service
+
+  # Chat memory, documents and vectors live in Postgres, so any pod can serve any request
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/agent_db}
+    username: ${DB_USER:orderpilot}
+    password: ${DB_PASSWORD:orderpilot}
+
+  sql:
+    init:
+      # Runs schema.sql (CREATE TABLE IF NOT EXISTS ...) on startup
+      mode: always
+
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+
+  mvc:
+    # Errors come back as RFC 9457 ProblemDetail JSON
+    problemdetails:
+      enabled: true
+
+  ai:
+    # Chat: Groq (OpenAI-compatible), through the OpenAI starter
+    openai:
+      api-key: ${GROQ_API_KEY}
+      base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
+      chat:
+        model: ${GROQ_MODEL:qwen/qwen3.8-27b}
+
+    # Embeddings: Gemini Developer API
+    google:
+      genai:
+        embedding:
+          api-key: ${GEMINI_API_KEY}
+          text:
+            model: ${EMBEDDING_MODEL:gemini-embedding-001}
+            # gemini-embedding-001 returns 3072 dims by default; pgvector's HNSW index allows max 2000.
+            # 768 keeps good quality and small storage. Must match vectorstore.pgvector.dimensions.
+            dimensions: 768
+
+    vectorstore:
+      pgvector:
+        initialize-schema: true
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 768
+
+    chat:
+      memory:
+        repository:
+          jdbc:
+            # Creates the SPRING_AI_CHAT_MEMORY table on startup if it doesn't exist
+            initialize-schema: always
+
+# Which provider serves each model type. Flat keys on purpose:
+# "spring.ai.model.embedding" is both a value and a parent of ".text", which nested YAML can't express.
+spring.ai.model.embedding: none              # no embeddings from the OpenAI starter (Groq has none)
+spring.ai.model.embedding.text: google-genai # text embeddings from Gemini
+spring.ai.model.image: none
+spring.ai.model.audio.speech: none
+spring.ai.model.audio.transcription: none
+spring.ai.model.moderation: none
+
+app:
+  storage:
+    # Any S3-compatible endpoint. Leave endpoint and keys empty on AWS to use the default credential chain.
+    endpoint: ${STORAGE_ENDPOINT:http://localhost:9010}
+    region: ${STORAGE_REGION:us-east-1}
+    bucket: ${STORAGE_BUCKET:orderpilot-documents}
+    access-key: ${STORAGE_ACCESS_KEY:orderpilot}
+    secret-key: ${STORAGE_SECRET_KEY:orderpilot-secret}
+  rag:
+    top-k: 2
+    similarity-threshold: 0.5
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  level:
+    # SimpleLoggerAdvisor: logs every prompt and response (turn off in production)
+    org.springframework.ai.chat.client.advisor: DEBUG

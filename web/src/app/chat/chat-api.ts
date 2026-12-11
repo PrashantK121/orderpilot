@@ -1,0 +1,90 @@
+import { HttpClient } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+
+export interface Source {
+  documentId: string;
+  fileName: string;
+  page: number | null;
+  score: number | null;
+  excerpt: string;
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  sources?: Source[];
+}
+
+export interface ChatChunk {
+  content: string;
+  sources: Source[];
+}
+
+export interface TicketSummary {
+  title: string;
+  category: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH';
+  summary: string;
+  nextSteps: string[];
+}
+
+@Injectable({ providedIn: 'root' })
+export class ChatApi {
+  private readonly http = inject(HttpClient);
+
+  /**
+   * Streams the answer from POST /api/chat/stream.
+   * EventSource only supports GET, so we read the SSE stream with fetch.
+   * Each event is `data:{"content":"...","sources":[...]}`; the first one carries the sources.
+   */
+  async *stream(
+    conversationId: string,
+    message: string,
+    category: string | null,
+    signal?: AbortSignal,
+  ): AsyncGenerator<ChatChunk> {
+    const res = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ conversationId, message, category }),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`Chat failed (HTTP ${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      // SSE events are separated by a blank line
+      let end: number;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const event = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = event
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5))
+          .join('\n');
+        if (data) {
+          yield JSON.parse(data) as ChatChunk;
+        }
+      }
+    }
+  }
+
+  history(conversationId: string): Promise<ChatMessage[]> {
+    return firstValueFrom(this.http.get<ChatMessage[]>(`/api/chat/${conversationId}/history`));
+  }
+
+  summary(conversationId: string): Promise<TicketSummary> {
+    return firstValueFrom(this.http.post<TicketSummary>('/api/chat/summary', { conversationId }));
+  }
+}
