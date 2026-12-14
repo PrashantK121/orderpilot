@@ -45,12 +45,14 @@ public final class OrderModels {
             String deductionReason,
             BigDecimal refundAmountInr,
             boolean deductionMustBeAccepted,
+            boolean approvalRequired,
             String message) {
     }
 
     /**
      * Result of a return request (never an exception for business rules). status is one of:
-     * REQUESTED (created), REFUSED (not allowed), CONFIRMATION_REQUIRED (deduction not accepted yet).
+     * APPROVED (created, refund approved), PENDING_APPROVAL (created, waits for staff),
+     * REFUSED (not allowed), CONFIRMATION_REQUIRED (deduction not accepted yet).
      */
     public record ReturnRequestResult(
             boolean created,
@@ -67,5 +69,14 @@ public final class OrderModels {
         static ReturnRequestResult confirmationRequired(String orderNumber, String message) {
             return new ReturnRequestResult(false, null, orderNumber, "CONFIRMATION_REQUIRED", null, message);
         }
+    }
+
+    /** Staff decision on a return. updated=false when it was not waiting for approval (already decided). */
+    public record ReturnDecisionResult(
+            boolean updated,
+            String orderNumber,
+            String status,
+            BigDecimal refundAmountInr,
+            String message) {
     }
 }

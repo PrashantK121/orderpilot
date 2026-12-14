@@ -6,6 +6,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+import com.orderpilot.agent.workflow.WorkflowModels.RefundCard;
+
 /** Request and response shapes for the chat API. */
 public final class ChatDtos {
 
@@ -37,20 +39,26 @@ public final class ChatDtos {
      * - sources: citations (on the first answer chunk only)
      * - status:  what the agent is doing right now, e.g. "Checking the order…" (tool calls)
      * - error:   set on the final event when the answer failed
+     * - refund:  a return the customer can Confirm or Cancel (refund workflow, Phase 6)
      */
-    public record ChatChunk(String content, List<Source> sources, String status, String error) {
+    public record ChatChunk(String content, List<Source> sources, String status, String error, RefundCard refund) {
 
         public static ChatChunk text(String content, List<Source> sources) {
-            return new ChatChunk(content, sources, null, null);
+            return new ChatChunk(content, sources, null, null, null);
         }
 
         public static ChatChunk status(String status) {
-            return new ChatChunk("", List.of(), status, null);
+            return new ChatChunk("", List.of(), status, null, null);
         }
 
         /** Last event of a failed stream: lets the UI stop waiting and show the problem. */
         public static ChatChunk error(String error) {
-            return new ChatChunk("", List.of(), null, error);
+            return new ChatChunk("", List.of(), null, error, null);
+        }
+
+        /** The whole workflow reply in one event, with its citations and refund card. */
+        public static ChatChunk workflow(String content, List<Source> sources, RefundCard refund) {
+            return new ChatChunk(content, sources, null, null, refund);
         }
     }
 

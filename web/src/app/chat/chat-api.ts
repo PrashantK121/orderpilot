@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import { AuthService } from '../auth/auth.service';
+import { RefundCard } from '../refunds/refunds-api';
 
 export interface Source {
   documentId: string;
@@ -16,6 +17,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   sources?: Source[];
+  /** Refund workflow card (Confirm / Cancel), when the message started a return. */
+  refund?: RefundCard;
 }
 
 export interface ChatChunk {
@@ -25,6 +28,8 @@ export interface ChatChunk {
   status: string | null;
   /** Set on the last event when the answer failed. */
   error: string | null;
+  /** Set when the refund workflow answered: the card with Confirm / Cancel. */
+  refund: RefundCard | null;
 }
 
 export interface TicketSummary {

@@ -12,6 +12,10 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
+/**
+ * Markdown -> safe HTML for model answers.
+ * LLM output is untrusted input: always sanitize before binding to [innerHTML].
+ */
 @Pipe({ name: 'markdown', standalone: true })
 export class MarkdownPipe implements PipeTransform {
   transform(value: string | null | undefined): string {

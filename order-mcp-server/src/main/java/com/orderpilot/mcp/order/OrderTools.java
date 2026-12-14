@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.orderpilot.mcp.order.OrderModels.OrderDetails;
+import com.orderpilot.mcp.order.OrderModels.ReturnDecisionResult;
 import com.orderpilot.mcp.order.OrderModels.OrderSummary;
 import com.orderpilot.mcp.order.OrderModels.ReturnPreview;
 import com.orderpilot.mcp.order.OrderModels.ReturnReason;
@@ -79,18 +80,22 @@ public class OrderTools {
         Optional<String> refusal = refusal(order, number, reason);
         if (refusal.isPresent()) {
             return new ReturnPreview(false, number, reason, order == null ? null : order.totalInr(),
-                    null, null, null, false, refusal.get());
+                    null, null, null, false, false, refusal.get());
         }
 
         BigDecimal deduction = returnPolicy.deduction(reason);
         BigDecimal refund = returnPolicy.refundAmount(order, reason);
         boolean mustAccept = deduction.signum() > 0;
+        boolean approval = returnPolicy.approvalRequired(refund);
         String message = mustAccept
                 ? "Eligible. %s INR will be deducted (%s), so the refund is %s INR. The customer must accept this deduction before the return is created."
                         .formatted(deduction, returnPolicy.deductionReason(reason), refund)
                 : "Eligible. Full refund of %s INR, nothing is deducted.".formatted(refund);
+        if (approval) {
+            message += " This refund is above the approval limit, so a staff member must approve it after it is submitted.";
+        }
         return new ReturnPreview(true, number, reason, order.totalInr(), deduction,
-                returnPolicy.deductionReason(reason), refund, mustAccept, message);
+                returnPolicy.deductionReason(reason), refund, mustAccept, approval, message);
     }
 
     @McpTool(name = "create_return_request",
@@ -130,9 +135,38 @@ public class OrderTools {
 
         UUID id = UUID.randomUUID();
         BigDecimal refund = returnPolicy.refundAmount(order, reason);
-        orders.insertReturn(id, number, reason, details, refund);
-        return new ReturnRequestResult(true, id, number, "REQUESTED", refund,
-                "Return request created. A prepaid return label will be emailed within 24 hours.");
+        // Human in the loop: large refunds wait for a staff decision (admin_decide_return)
+        if (returnPolicy.approvalRequired(refund)) {
+            orders.insertReturn(id, number, reason, details, refund, "PENDING_APPROVAL");
+            return new ReturnRequestResult(true, id, number, "PENDING_APPROVAL", refund,
+                    "Return request created. The refund is above the approval limit and will be reviewed by our team.");
+        }
+        orders.insertReturn(id, number, reason, details, refund, "APPROVED");
+        return new ReturnRequestResult(true, id, number, "APPROVED", refund,
+                "Return approved. A prepaid return label will be emailed within 24 hours.");
+    }
+
+    /**
+     * Staff only: approve or reject a return that is waiting for approval.
+     * Needs the ADMIN role AND the returns.approve scope. Not given to the chat agent;
+     * agent-service calls it from the Approvals screen with the staff member's own token.
+     */
+    @McpTool(name = "admin_decide_return",
+            description = "Staff only. Approve or reject a return request that is waiting for approval.",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true))
+    @PreAuthorize("hasRole('ADMIN') and hasAuthority('SCOPE_returns.approve')")
+    @Transactional
+    public ReturnDecisionResult decideReturn(
+            @McpToolParam(description = "Order number of the return, for example OP-1043", required = true) String orderNumber,
+            @McpToolParam(description = "true to approve the refund, false to reject it", required = true) boolean approve,
+            @McpToolParam(description = "Reason for the decision, shown to the customer", required = false) String note) {
+
+        String number = normalise(orderNumber);
+        String status = approve ? "APPROVED" : "REJECTED";
+        return orders.decideReturn(number, status, CurrentCustomer.id(), note)
+                .map(refund -> new ReturnDecisionResult(true, number, status, refund, "Return " + status.toLowerCase() + "."))
+                .orElseGet(() -> new ReturnDecisionResult(false, number, null, null,
+                        "No return waiting for approval for order " + number + " (already decided?)."));
     }
 
     // ---------------------------------------------------------------------------------------

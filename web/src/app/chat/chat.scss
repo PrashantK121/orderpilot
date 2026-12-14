@@ -262,3 +262,67 @@ button {
     color: #4b5563;
   }
 }
+
+/* Phase 6: refund workflow card */
+.refund {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+  font-size: 14px;
+}
+
+.refund-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.refund-status {
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.refund[data-status='APPROVED'] .refund-status {
+  color: #047857;
+}
+
+.refund[data-status='REJECTED'] .refund-status,
+.refund[data-status='NOT_ELIGIBLE'] .refund-status,
+.refund[data-status='FAILED'] .refund-status {
+  color: #b91c1c;
+}
+
+.refund-amounts {
+  margin-top: 6px;
+}
+
+.refund .muted {
+  color: #6b7280;
+}
+
+.refund-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.refund-actions button {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: #111827;
+  color: #fff;
+  cursor: pointer;
+}
+
+.refund-actions button.secondary {
+  background: #e5e7eb;
+  color: #111827;
+}
+
+.refund-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

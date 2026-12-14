@@ -11,7 +11,7 @@ export const authConfig: AuthConfig = {
   responseType: 'code', // PKCE is added automatically
   redirectUri: window.location.origin + '/',
   postLogoutRedirectUri: window.location.origin + '/',
-  scope: 'openid profile orders.read orders.write documents.write',
+  scope: 'openid profile orders.read orders.write documents.write returns.approve',
   requireHttps: false, // local dev only
   showDebugInformation: false,
 };

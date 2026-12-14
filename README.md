@@ -46,7 +46,7 @@ curl http://localhost:9000/actuator/health        # {"status":"UP"}
 ```bash
 npm install -g @angular/cli@22
 ng new web --routing --style=scss --ssr=false --skip-git
-cd web && ng serve                                 # http://localhost:4200
+cd web && ng serve --host 127.0.0.1                # http://127.0.0.1:4200 (from Phase 5)
 ```
 
 ### Done when
@@ -107,7 +107,7 @@ curl -s -X POST localhost:8080/api/chat/summary -H 'Content-Type: application/js
 Restart agent-service and call `/history` again: the conversation is still there.
 
 ### Test the UI
-In `web/package.json` set `"start": "ng serve --proxy-config proxy.conf.json"`, then `npm start` and open http://localhost:4200.
+In `web/package.json` set `"start": "ng serve --host 127.0.0.1 --proxy-config proxy.conf.json"`, then `npm start` and open http://127.0.0.1:4200.
 
 ### Test statelessness (2 replicas behind nginx)
 Stop the IDE run first (nginx uses port 8080).
@@ -328,7 +328,41 @@ Server-side check without the agent (MCP Inspector or curl): call `create_return
 | order-mcp-server | Resource server. `orders.read` / `orders.write` per tool (`@PreAuthorize`); customer from the token; other customers' orders look "not found" |
 
 Users (password `password`): `ravi`, `priya` (CUSTOMER), `admin` (ADMIN).
-Open the app at **http://127.0.0.1:4200** (Spring Authorization Server rejects `localhost` redirect URIs).
+### Accessing the app (from Phase 5)
+1. `docker compose --profile apps up -d --build`
+2. Check `http://localhost:8080/.well-known/openid-configuration` returns JSON (auth-server is up)
+3. `cd web && ng serve --host 127.0.0.1`
+4. Open **http://127.0.0.1:4200**, not `localhost:4200`. Spring Authorization Server rejects `localhost`
+   redirect URIs, and auth-server's CORS allows only `http://127.0.0.1:4200` (a `localhost` origin gets 403 and a blank page).
+5. You're redirected to `http://localhost:8080/login`. Sign in as `ravi` / `password` (or `priya`, or `admin` for Documents).
+6. You return to the app signed in. Tokens last 30 minutes; after that you're sent to sign in again.
 
 Kubernetes: set `AUTH_ISSUER` to the Ingress URL, mount the signing key from a Secret
 (`AUTH_PRIVATE_KEY=file:/...`, `AUTH_PUBLIC_KEY=file:/...`), and set real `AGENT_CLIENT_SECRET` / redirect URIs. No code changes.
+
+## Phase 6: Agentic workflow
+
+| Pattern | Where | What it does |
+|---|---|---|
+| Routing | `workflow/IntentRouter` | One small LLM call classifies each message: POLICY_QUESTION (RAG only), ORDER_LOOKUP (read-only order tools), RETURN_REQUEST (workflow), GENERAL (memory only) |
+| Orchestrator–workers | `workflow/RefundWorkflow.start` | Order check (MCP `preview_return`) and policy check (RAG) run in parallel; **code** decides the outcome |
+| Evaluator–optimizer | `workflow/ReplyWriter` | Draft → review against the facts → rewrite (max 2) → reply. Fixed fallback text if the LLM fails |
+| Human in the loop | Confirm/Cancel buttons, Approvals page | Customer presses **Confirm** (no LLM-interpreted "yes"). Refunds above `returns.approval_limit_inr` (5000) become PENDING_APPROVAL; staff approve/reject; the workflow resumes and tells the customer in their chat |
+
+State is in `refund_workflows` (agent_db) with compare-and-set status changes, so a waiting workflow survives restarts and any pod can continue it.
+The chat agent can no longer create returns itself; `create_return_request` and `admin_decide_return` are called only by workflow code, with the acting person's token.
+
+Demo:
+- `ravi`: "I want to return OP-1048, I changed my mind" → Confirm → approved automatically (1,400 INR)
+- `priya`: "Return OP-1046, it arrived damaged" → Confirm → waits for approval → sign in as `admin` → Approvals → Approve → sign in as `priya`: the decision is in the chat
+
+Seed dates are relative to the day the database was first created. If the demo orders are now outside the return window:
+```
+docker compose exec postgres psql -U orderpilot -d orders_db -c "UPDATE orders SET delivered_on = current_date - 1 WHERE order_number IN ('OP-1043','OP-1046','OP-1048'); DELETE FROM return_requests;"
+```
+
+### Live notifications (Phase 6 follow-up)
+When staff approve or reject, the customer's open chat updates immediately.
+`GET /api/notifications/stream` (SSE, one per tab) → the decision is published to Redis channel
+`orderpilot:notifications` → every agent-service pod receives it and pushes to the connections it holds.
+Works with any number of replicas; 25-second heartbeats keep idle connections open through nginx.

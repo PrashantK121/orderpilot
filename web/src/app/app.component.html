@@ -3,6 +3,7 @@
   <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Chat</a>
   @if (auth.isAdmin()) {
     <a routerLink="/documents" routerLinkActive="active">Documents</a>
+    <a routerLink="/approvals" routerLinkActive="active">Approvals</a>
   }
   @if (auth.user(); as user) {
     <span class="user">{{ user }}</span>

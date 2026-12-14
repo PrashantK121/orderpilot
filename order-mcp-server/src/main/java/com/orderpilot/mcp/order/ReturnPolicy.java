@@ -66,6 +66,11 @@ public class ReturnPolicy {
         return order.totalInr().subtract(deduction(reason));
     }
 
+    /** Refunds above the configured limit need a staff member's approval (human in the loop). */
+    public boolean approvalRequired(BigDecimal refund) {
+        return refund.compareTo(rules.getDecimal(GROUP, "approval_limit_inr")) > 0;
+    }
+
     /** Category-specific window if one exists (e.g. electronics), otherwise the default. */
     public int windowDays(String productCategory) {
         return rules.getInt(GROUP, "window_days", productCategory);
@@ -78,9 +83,11 @@ public class ReturnPolicy {
                 - Only DELIVERED orders can be returned. One return request per order.
                 - Change of mind: within %d days of delivery (%d days for electronics); %s INR is deducted.
                 - Damaged or wrong item: report within %d hours of delivery; full refund.
+                - Refunds above %s INR are reviewed by a staff member before they are approved.
                 """.formatted(windowDays("*"),
                 windowDays("electronics"),
                 rules.getDecimal(GROUP, "change_of_mind_fee_inr"),
-                rules.getInt(GROUP, "damage_report_hours"));
+                rules.getInt(GROUP, "damage_report_hours"),
+                rules.getDecimal(GROUP, "approval_limit_inr"));
     }
 }

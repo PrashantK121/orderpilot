@@ -41,7 +41,12 @@ CREATE TABLE IF NOT EXISTS return_requests (
     order_number      VARCHAR(20)   NOT NULL UNIQUE REFERENCES orders(order_number), -- one return per order
     reason            VARCHAR(20)   NOT NULL,             -- DAMAGED, WRONG_ITEM, CHANGED_MIND
     details           TEXT,
-    status            VARCHAR(20)   NOT NULL,             -- REQUESTED (Phase 6 adds approvals)
+    status            VARCHAR(20)   NOT NULL,             -- APPROVED, PENDING_APPROVAL, REJECTED (old rows: REQUESTED)
     refund_amount_inr NUMERIC(10,2) NOT NULL,
     created_at        TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
+
+-- Phase 6: human approval of large refunds (who decided, when, why)
+ALTER TABLE return_requests ADD COLUMN IF NOT EXISTS decided_by    VARCHAR(50);
+ALTER TABLE return_requests ADD COLUMN IF NOT EXISTS decided_at    TIMESTAMPTZ;
+ALTER TABLE return_requests ADD COLUMN IF NOT EXISTS decision_note TEXT;

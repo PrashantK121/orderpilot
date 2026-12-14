@@ -28,6 +28,12 @@ spring:
     problemdetails:
       enabled: true
 
+  # Phase 6: notifications are published to Redis so the pod holding the user's connection can push them
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
   security:
     oauth2:
       # Incoming: the user's access token from the Angular app.

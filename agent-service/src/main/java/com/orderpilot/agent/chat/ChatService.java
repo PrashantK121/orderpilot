@@ -1,6 +1,7 @@
 package com.orderpilot.agent.chat;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,9 +36,15 @@ import com.orderpilot.agent.chat.ChatDtos.Source;
 import com.orderpilot.agent.chat.ChatDtos.TicketSummary;
 import com.orderpilot.agent.tools.DateTimeTools;
 import com.orderpilot.agent.tools.ToolActivity;
+import com.orderpilot.agent.workflow.IntentRouter;
+import com.orderpilot.agent.workflow.RefundWorkflow;
+import com.orderpilot.agent.workflow.WorkflowModels.RouteDecision;
+import com.orderpilot.agent.workflow.WorkflowModels.WorkflowReply;
 
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 
 @Service
 public class ChatService {
@@ -75,19 +82,39 @@ public class ChatService {
                Never promise a refund the tool did not create.
             """;
 
-    /** The customer-facing agent: system prompt + memory + RAG + tools + logging. */
+    /**
+     * Phase 6 routing: one client per path, each with only what that path needs.
+     *   policyClient  memory + RAG                    (policy questions)
+     *   ordersClient  memory + read-only order tools  (order lookups)
+     *   generalClient memory only                     (greetings, anything else)
+     *   supportClient memory + RAG + read-only tools  (fallback when routing fails; blocking /api/chat)
+     * Returns go to the refund workflow. No chat client can CREATE a return any more:
+     * that write happens only when the customer presses Confirm.
+     */
     private final ChatClient supportClient;
+    private final ChatClient policyClient;
+    private final ChatClient ordersClient;
+    private final ChatClient generalClient;
+
+    /** Tools the chat agent must never call itself (writes and staff-only tools). */
+    private static final List<String> WORKFLOW_ONLY_TOOLS = List.of("create_return_request", "admin_decide_return");
 
     /** A plain client for internal tasks (like summaries): no memory, no tools. */
     private final ChatClient utilityClient;
 
     private final ChatMemory chatMemory;
+    private final IntentRouter router;
+    private final RefundWorkflow refundWorkflow;
 
     public ChatService(ChatClient.Builder builder,
                        ChatMemory chatMemory,
                        RetrievalAugmentationAdvisor ragAdvisor,
-                       List<ToolCallbackProvider> mcpToolProviders) {
+                       List<ToolCallbackProvider> mcpToolProviders,
+                       IntentRouter router,
+                       RefundWorkflow refundWorkflow) {
         this.chatMemory = chatMemory;
+        this.router = router;
+        this.refundWorkflow = refundWorkflow;
         this.utilityClient = builder.build();
 
         // Remote tools (from every configured MCP server) + local tools, each wrapped for status events
@@ -97,46 +124,86 @@ public class ChatService {
                 .toolObjects(new DateTimeTools())
                 .build()
                 .getToolCallbacks()));
-        ToolCallback[] observed = ToolActivity.observe(tools.toArray(ToolCallback[]::new));
-        log.info("Agent tools: {}", tools.stream().map(t -> t.getToolDefinition().name()).toList());
+        ToolCallback[] readTools = Arrays.stream(ToolActivity.observe(tools.toArray(ToolCallback[]::new)))
+                .filter(t -> !WORKFLOW_ONLY_TOOLS.contains(t.getToolDefinition().name()))
+                .toArray(ToolCallback[]::new);
+        log.info("Chat agent tools: {}", Arrays.stream(readTools).map(t -> t.getToolDefinition().name()).toList());
 
-        this.supportClient = utilityClient.mutate()
+        ChatClient base = utilityClient.mutate()
                 .defaultSystem(SYSTEM_PROMPT)
-                // Order matters: memory runs first and saves the ORIGINAL question;
-                // RAG then adds the retrieved context only to this request's prompt.
-                .defaultAdvisors(
-                        MessageChatMemoryAdvisor.builder(chatMemory).build(),
-                        ragAdvisor,
-                        new SimpleLoggerAdvisor())
-                .defaultToolCallbacks(observed)
                 // Groq rejects the "reasoning_content" field that Spring AI otherwise sends back on
                 // assistant messages during the tool-calling loop (reasoning models like gpt-oss).
                 // Provider-specific: remove this if you move to a provider that needs the replay (e.g. DeepSeek).
+                // Spring AI 2.0: ChatClient takes the options builder (not built options)
                 .defaultOptions(OpenAiChatOptions.builder()
                         .replayReasoningContent(false))
                 .build();
+        // Order matters: memory runs first and saves the ORIGINAL question;
+        // RAG then adds the retrieved context only to this request's prompt.
+        MessageChatMemoryAdvisor memory = MessageChatMemoryAdvisor.builder(chatMemory).build();
+        SimpleLoggerAdvisor logger = new SimpleLoggerAdvisor();
+
+        this.supportClient = base.mutate().defaultAdvisors(memory, ragAdvisor, logger).defaultToolCallbacks(readTools).build();
+        this.policyClient = base.mutate().defaultAdvisors(memory, ragAdvisor, logger).build();
+        this.ordersClient = base.mutate().defaultAdvisors(memory, logger).defaultToolCallbacks(readTools).build();
+        this.generalClient = base.mutate().defaultAdvisors(memory, logger).build();
     }
 
     /** Blocking call: whole answer plus the sources it was based on. */
     public ChatAnswer chat(Caller caller, String conversationId, String message, String category) {
-        ChatClientResponse response = request(caller, conversationId, message, category, name -> { })
+        ChatClientResponse response = request(supportClient, caller, conversationId, message, category, name -> { })
                 .call()
                 .chatClientResponse();
         return new ChatAnswer(conversationId, textOf(response), sourcesOf(response));
     }
 
     /**
-     * Streaming call. Two streams are merged into one SSE response:
+     * Streaming call: route the message first (one small LLM call), then run the matching path.
+     */
+    public Flux<ChatChunk> stream(Caller caller, String conversationId, String message, String category) {
+        return Mono.fromCallable(() -> java.util.Optional.ofNullable(router.route(conversationId, message)))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMapMany(route -> {
+                    RouteDecision r = route.orElse(null);
+                    if (r == null || r.intent() == null) {
+                        return streamAgent(supportClient, caller, conversationId, message, category);
+                    }
+                    return switch (r.intent()) {
+                        case RETURN_REQUEST -> streamWorkflow(caller, conversationId, message, r);
+                        case ORDER_LOOKUP -> streamAgent(ordersClient, caller, conversationId, message, null);
+                        case POLICY_QUESTION -> streamAgent(policyClient, caller, conversationId, message, category);
+                        case GENERAL -> streamAgent(generalClient, caller, conversationId, message, null);
+                    };
+                })
+                .onErrorResume(e -> {
+                    log.warn("Chat failed for conversation {}: {}", conversationId, e.toString());
+                    return Flux.just(ChatChunk.error(userMessageFor(e)));
+                });
+    }
+
+    /** The refund workflow: status events while it works, then the reply with its Confirm/Cancel card. */
+    private Flux<ChatChunk> streamWorkflow(Caller caller, String conversationId, String message, RouteDecision route) {
+        return Flux.<ChatChunk>create(sink -> {
+            WorkflowReply reply = refundWorkflow.start(caller, conversationId, message, route,
+                    status -> sink.next(ChatChunk.status(status)));
+            sink.next(ChatChunk.workflow(reply.reply(), reply.sources(), reply.refund()));
+            sink.complete();
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * An agent path. Two streams are merged into one SSE response:
      * - tool status events ("Checking the order…"), pushed by the tool wrapper while tools run
      * - the answer itself: sources first, then the text token by token
      */
-    public Flux<ChatChunk> stream(Caller caller, String conversationId, String message, String category) {
+    private Flux<ChatChunk> streamAgent(ChatClient client, Caller caller, String conversationId, String message,
+                                        String category) {
         Sinks.Many<ChatChunk> toolEvents = Sinks.many().unicast().onBackpressureBuffer();
         Consumer<String> onToolStart = toolName ->
                 toolEvents.tryEmitNext(ChatChunk.status(ToolActivity.label(toolName)));
 
         AtomicBoolean sourcesSent = new AtomicBoolean(false);
-        Flux<ChatChunk> answer = request(caller, conversationId, message, category, onToolStart)
+        Flux<ChatChunk> answer = request(client, caller, conversationId, message, category, onToolStart)
                 .stream()
                 .chatClientResponse()
                 .map(r -> ChatChunk.text(
@@ -187,9 +254,9 @@ public class ChatService {
 
     // ---------------------------------------------------------------------------------------
 
-    private ChatClient.ChatClientRequestSpec request(Caller caller, String conversationId, String message,
-                                                     String category, Consumer<String> onToolStart) {
-        return supportClient.prompt()
+    private ChatClient.ChatClientRequestSpec request(ChatClient client, Caller caller, String conversationId,
+                                                     String message, String category, Consumer<String> onToolStart) {
+        return client.prompt()
                 .system(s -> s.param("customerId", caller.customerId()))
                 .user(message)
                 .advisors(params(conversationId, category))
@@ -243,19 +310,7 @@ public class ChatService {
         return list.stream()
                 .filter(Document.class::isInstance)
                 .map(Document.class::cast)
-                .map(ChatService::toSource)
+                .map(Sources::of)
                 .toList();
-    }
-
-    private static Source toSource(Document d) {
-        var meta = d.getMetadata();
-        Object page = meta.get("page_number");
-        String text = d.getText() == null ? "" : d.getText().strip();
-        return new Source(
-                String.valueOf(meta.getOrDefault("documentId", "")),
-                String.valueOf(meta.getOrDefault("fileName", "")),
-                page instanceof Number n ? n.intValue() : null,
-                d.getScore(),
-                text.length() > 220 ? text.substring(0, 220) + "…" : text);
     }
 }

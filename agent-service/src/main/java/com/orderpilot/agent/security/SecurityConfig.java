@@ -34,8 +34,10 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health/**", "/actuator/info", "/error").permitAll()
                         // Knowledge base: the app must have the scope AND the user must be an admin
                         .requestMatchers("/api/documents/**").access(adminWithScope("documents.write"))
-                        // Chat: any signed-in user (orders are protected again in the MCP server)
-                        .requestMatchers("/api/chat/**").authenticated()
+                        // Staff approvals (human in the loop): ADMIN role AND returns.approve scope
+                        .requestMatchers("/api/approvals/**").access(adminWithScope("returns.approve"))
+                        // Chat and the customer's own Confirm/Cancel (ownership checked in the workflow)
+                        .requestMatchers("/api/chat/**", "/api/refunds/**", "/api/notifications/**").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(rs -> rs.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

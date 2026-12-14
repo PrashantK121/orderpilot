@@ -120,6 +120,7 @@ services:
       AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:-agent-dev-secret}
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
+      REDIS_HOST: redis
     # No host port: replicas are reached only through nginx
     # The MCP client connects at startup (with a token from auth-server); if either isn't ready yet, restart and retry
     restart: on-failure
@@ -128,6 +129,8 @@ services:
         condition: service_healthy
       rustfs:
         condition: service_started
+      redis:
+        condition: service_healthy
       order-mcp-server:
         condition: service_started
       auth-server:

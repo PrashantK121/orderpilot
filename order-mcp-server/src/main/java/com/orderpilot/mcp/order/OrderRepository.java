@@ -62,15 +62,35 @@ public class OrderRepository {
                 .single() > 0;
     }
 
-    public void insertReturn(UUID id, String orderNumber, ReturnReason reason, String details, BigDecimal refund) {
+    public void insertReturn(UUID id, String orderNumber, ReturnReason reason, String details, BigDecimal refund,
+                             String status) {
         jdbc.sql("""
                         INSERT INTO return_requests (id, order_number, reason, details, status, refund_amount_inr)
-                        VALUES (:id, :n, :reason, :details, 'REQUESTED', :refund)""")
+                        VALUES (:id, :n, :reason, :details, :status, :refund)""")
                 .param("id", id)
                 .param("n", orderNumber)
                 .param("reason", reason.name())
                 .param("details", details)
+                .param("status", status)
                 .param("refund", refund)
                 .update();
+    }
+
+    /**
+     * Staff decision on a return waiting for approval. Only a PENDING_APPROVAL row changes,
+     * so two people (or two pods) deciding at once cannot both succeed.
+     */
+    public Optional<BigDecimal> decideReturn(String orderNumber, String status, String decidedBy, String note) {
+        return jdbc.sql("""
+                        UPDATE return_requests
+                           SET status = :status, decided_by = :by, decided_at = now(), decision_note = :note
+                         WHERE order_number = :n AND status = 'PENDING_APPROVAL'
+                        RETURNING refund_amount_inr""")
+                .param("status", status)
+                .param("by", decidedBy)
+                .param("note", note)
+                .param("n", orderNumber)
+                .query(BigDecimal.class)
+                .optional();
     }
 }

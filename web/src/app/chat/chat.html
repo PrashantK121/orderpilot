@@ -24,6 +24,36 @@
           @if (streaming() && $last && m.role === 'assistant') {
             <span class="cursor">▍</span>
           }
+          @if (m.refund; as r) {
+            <div class="refund" [attr.data-status]="r.status">
+              <div class="refund-head">
+                <strong>Return · {{ r.orderNumber }}</strong>
+                <span class="refund-status">{{ refundLabel(r) }}</span>
+              </div>
+              @if (r.refundInr !== null) {
+                <div class="refund-amounts">
+                  Refund <strong>{{ r.refundInr }} INR</strong>
+                  @if (r.deductionInr) {
+                    <span class="muted">({{ r.deductionInr }} INR deducted)</span>
+                  }
+                  @if (r.approvalRequired) {
+                    <span class="muted">· needs staff approval</span>
+                  }
+                </div>
+              }
+              @if (r.status === 'AWAITING_CUSTOMER') {
+                <div class="refund-actions">
+                  <button type="button" (click)="refundAction($index, r, 'confirm')" [disabled]="refundBusy() || streaming()">
+                    Confirm
+                  </button>
+                  <button type="button" class="secondary" (click)="refundAction($index, r, 'cancel')"
+                          [disabled]="refundBusy() || streaming()">
+                    Cancel
+                  </button>
+                </div>
+              }
+            </div>
+          }
           @if (m.role === 'assistant' && citations(m.sources).length) {
             <div class="sources">
               <span class="label">Sources</span>

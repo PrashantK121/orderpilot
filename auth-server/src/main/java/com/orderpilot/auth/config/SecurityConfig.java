@@ -10,14 +10,14 @@ import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
-
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,6 +73,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     /** 1) OAuth2 / OIDC protocol endpoints: /oauth2/*, /.well-known/*, /userinfo, /connect/logout */
@@ -82,9 +83,9 @@ public class SecurityConfig {
         http
                 .oauth2AuthorizationServer(authorizationServer -> {
                     http.securityMatcher(authorizationServer.getEndpointsMatcher());
-                    authorizationServer.oidc(oidc -> oidc
-                        // Log WHY a logout is rejected (the default just returns a bare 400)
-                        .logoutEndpoint(logout -> logout.errorResponseHandler(SecurityConfig::logoutFailed)));
+                    authorizationServer.oidc(oidc -> oidc        // OpenID Connect 1.0
+                            // Log WHY a logout is rejected (the default just returns a bare 400)
+                            .logoutEndpoint(logout -> logout.errorResponseHandler(SecurityConfig::logoutFailed)));
                 })
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().authenticated())
                 // The Angular app calls discovery, jwks and token from another origin
@@ -109,10 +110,14 @@ public class SecurityConfig {
         return http.build();
     }
 
-    /** Lets OIDC logout find login sessions stored in Redis, whichever pod created them. */
-    @Bean
-    SessionRegistry sessionRegistry(FindByIndexNameSessionRepository<? extends Session> sessions) {
-        return new SpringSessionBackedSessionRegistry<>(sessions);
+    private static void logoutFailed(HttpServletRequest request, HttpServletResponse response,
+                                     AuthenticationException exception) throws IOException {
+        OAuth2Error error = exception instanceof OAuth2AuthenticationException oauth
+                ? oauth.getError()
+                : new OAuth2Error("server_error", exception.getMessage(), null);
+        log.warn("OIDC logout rejected: {} - {}", error.getErrorCode(), error.getDescription());
+        response.sendError(HttpServletResponse.SC_BAD_REQUEST,
+                "Logout failed: " + error.getErrorCode() + " - " + error.getDescription());
     }
 
     @Bean
@@ -124,6 +129,16 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", cors);
         return source;
+    }
+
+    /**
+     * OIDC logout (/connect/logout) checks the ID token's "sid" against the user's login session.
+     * The default registry is in-memory, per pod, so it can't see sessions stored in Redis
+     * (or created on another replica) and logout fails with 400. This one reads them from Redis.
+     */
+    @Bean
+    SessionRegistry sessionRegistry(FindByIndexNameSessionRepository<? extends Session> sessions) {
+        return new SpringSessionBackedSessionRegistry<>(sessions);
     }
 
     // ---------- storage (JDBC) ----------
@@ -208,19 +223,11 @@ public class SecurityConfig {
                         .map(GrantedAuthority::getAuthority)
                         .filter(a -> a.startsWith("ROLE_"))
                         .map(a -> a.substring("ROLE_".length()))
+                        // ArrayList, not toList(): the claims are saved as JSON in oauth2_authorization and
+                        // Spring Security's Jackson allowlist refuses to read back Java's immutable lists
                         .collect(Collectors.toCollection(ArrayList::new));
                 context.getClaims().claim("roles", roles);
             }
         };
     }
-
-    private static void logoutFailed(HttpServletRequest request, HttpServletResponse response,
-                                 AuthenticationException exception) throws IOException {
-    OAuth2Error error = exception instanceof OAuth2AuthenticationException oauth
-            ? oauth.getError()
-            : new OAuth2Error("server_error", exception.getMessage(), null);
-    log.warn("OIDC logout rejected: {} - {}", error.getErrorCode(), error.getDescription());
-    response.sendError(HttpServletResponse.SC_BAD_REQUEST,
-            "Logout failed: " + error.getErrorCode() + " - " + error.getDescription());
-}
 }

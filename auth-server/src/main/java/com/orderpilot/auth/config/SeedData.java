@@ -68,6 +68,7 @@ public class SeedData implements ApplicationRunner {
                 .scope("orders.read")
                 .scope("orders.write")
                 .scope("documents.write")
+                .scope("returns.approve")   // Phase 6: staff approvals (APIs also require the ADMIN role)
                 .clientSettings(ClientSettings.builder()
                         .requireProofKey(true)
                         .requireAuthorizationConsent(false)

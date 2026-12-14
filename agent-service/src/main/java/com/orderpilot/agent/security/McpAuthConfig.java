@@ -2,6 +2,11 @@ package com.orderpilot.agent.security;
 
 import java.util.Map;
 
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
+import io.modelcontextprotocol.common.McpTransportContext;
+
 import org.springframework.ai.mcp.customizer.McpClientCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,11 +17,6 @@ import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
-
-import io.modelcontextprotocol.client.McpClient;
-import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
-import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
-import io.modelcontextprotocol.common.McpTransportContext;
 
 /**
  * Adds an access token to every request from the MCP client to order-mcp-server.
@@ -37,12 +37,25 @@ public class McpAuthConfig {
     McpClientCustomizer<McpClient.SyncSpec> mcpCallerContext() {
         return (name, spec) -> spec.transportContextProvider(() -> {
             String token = McpCallerToken.current();
-            return token == null ? McpTransportContext.EMPTY
-                    : McpTransportContext.create(Map.of(USER_TOKEN, token));
+            return token == null ? McpTransportContext.EMPTY : McpTransportContext.create(Map.of(USER_TOKEN, token));
         });
     }
 
-
+    /**
+     * Sets the Authorization header on each HTTP request of the MCP client.
+     * Spring AI 2.0 no longer applies a plain McpSyncHttpClientRequestCustomizer bean:
+     * it has to be registered on the Streamable HTTP transport builder.
+     */
+    @Bean
+    McpClientCustomizer<HttpClientStreamableHttpTransport.Builder> mcpBearerToken(
+            OAuth2AuthorizedClientManager serviceClientManager) {
+        McpSyncHttpClientRequestCustomizer addToken = (builder, method, endpoint, body, context) -> {
+            Object userToken = context.get(USER_TOKEN);
+            String token = userToken != null ? userToken.toString() : serviceToken(serviceClientManager);
+            builder.header("Authorization", "Bearer " + token);
+        };
+        return (name, transport) -> transport.httpRequestCustomizer(addToken);
+    }
 
     /** Client-credentials tokens outside any web request; cached until shortly before they expire. */
     @Bean
@@ -53,19 +66,6 @@ public class McpAuthConfig {
                 .clientCredentials()
                 .build());
         return manager;
-    }
-
-    /** Sets the Authorization header on each HTTP request of the MCP client. */
-
-    @Bean
-    McpClientCustomizer<HttpClientStreamableHttpTransport.Builder> mcpBearerToken(
-            OAuth2AuthorizedClientManager serviceClientManager) {
-        McpSyncHttpClientRequestCustomizer addToken = (builder, method, endpoint, body, context) -> {
-            Object userToken = context.get(USER_TOKEN);
-            String token = userToken != null ? userToken.toString() : serviceToken(serviceClientManager);
-            builder.header("Authorization", "Bearer " + token);
-        };
-        return (name, transport) -> transport.httpRequestCustomizer(addToken);
     }
 
     private static String serviceToken(OAuth2AuthorizedClientManager manager) {
