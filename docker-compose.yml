@@ -1,6 +1,6 @@
 # Local infrastructure for OrderPilot.
 # Infra: Postgres + pgvector, Redis, Kafka, RustFS (S3-compatible object storage).
-# Apps (profile "apps"): agent-service replicas + nginx. Later: Zipkin/Grafana (Phase 7).
+# Apps (profile "apps"): auth-server, agent-service and order-mcp-server replicas + nginx. Later: Zipkin/Grafana (Phase 7).
 name: orderpilot
 
 services:
@@ -73,7 +73,31 @@ services:
 
   # ---------- Application services (profile "apps") ----------
   # Infra only:        docker compose up -d
-  # Infra + apps:      docker compose --profile apps up -d --build --scale agent-service=2 --scale order-mcp-server=2
+  # Infra + apps:      docker compose --profile apps up -d --build --scale agent-service=2 --scale order-mcp-server=2 --scale auth-server=2
+
+  # Public issuer = what the browser sees (nginx). Services fetch keys/tokens on the internal URL.
+  auth-server:
+    profiles: ["apps"]
+    build:
+      context: .
+      dockerfile: auth-server/Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/auth_db
+      DB_USER: orderpilot
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
+      REDIS_HOST: redis
+      AUTH_ISSUER: http://localhost:8080
+      SPA_REDIRECT_URIS: http://127.0.0.1:4200/
+      SPA_ORIGINS: http://127.0.0.1:4200
+      AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:-agent-dev-secret}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-password}
+    # No host port: reached through nginx (login page, /oauth2/*, /.well-known/*)
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   agent-service:
     profiles: ["apps"]
     build:
@@ -90,10 +114,14 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
       STORAGE_ENDPOINT: http://rustfs:9000
       ORDERS_MCP_URL: http://order-mcp-server:8081
+      AUTH_ISSUER: http://localhost:8080
+      AUTH_JWK_SET_URI: http://auth-server:9000/oauth2/jwks
+      AUTH_TOKEN_URI: http://auth-server:9000/oauth2/token
+      AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:-agent-dev-secret}
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
     # No host port: replicas are reached only through nginx
-    # The MCP client connects at startup; if order-mcp-server isn't ready yet, restart and retry
+    # The MCP client connects at startup (with a token from auth-server); if either isn't ready yet, restart and retry
     restart: on-failure
     depends_on:
       postgres:
@@ -101,6 +129,8 @@ services:
       rustfs:
         condition: service_started
       order-mcp-server:
+        condition: service_started
+      auth-server:
         condition: service_started
 
   order-mcp-server:
@@ -112,6 +142,8 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/orders_db
       DB_USER: orderpilot
       DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
+      AUTH_ISSUER: http://localhost:8080
+      AUTH_JWK_SET_URI: http://auth-server:9000/oauth2/jwks
     # No host port: reached through nginx at http://localhost:8080/mcp
     depends_on:
       postgres:
@@ -125,6 +157,7 @@ services:
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
+      - auth-server
       - agent-service
       - order-mcp-server
 

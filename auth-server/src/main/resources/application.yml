@@ -1,10 +1,55 @@
 server:
   port: 9000
   shutdown: graceful
+  # Behind nginx (and later an Ingress): build redirect URLs from X-Forwarded-Host/Proto
+  forward-headers-strategy: framework
+  error:
+    include-message: always   # show the real reason on the error page
 
 spring:
   application:
     name: auth-server
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/auth_db}
+    username: ${DB_USER:orderpilot}
+    password: ${DB_PASSWORD:orderpilot}
+
+  sql:
+    init:
+      # schema.sql (CREATE TABLE IF NOT EXISTS ...) on every start
+      mode: always
+
+  # Login sessions in Redis (Spring Session), not in the pod
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+app:
+  auth:
+    # The public URL of the authorization server. Every token's "iss" claim, and what
+    # resource servers check. Docker: nginx on :8080. Kubernetes: the Ingress URL.
+    issuer: ${AUTH_ISSUER:http://localhost:8080}
+
+    # Token signing key. Every replica must use the SAME key, otherwise a token signed by one pod
+    # fails on another. Dev key is in the jar; in Kubernetes mount a Secret and point these at it
+    # (for example file:/etc/orderpilot/keys/private.pem).
+    key-id: ${AUTH_KEY_ID:orderpilot-dev-key}
+    private-key: ${AUTH_PRIVATE_KEY:classpath:keys/dev-private.pem}
+    public-key: ${AUTH_PUBLIC_KEY:classpath:keys/dev-public.pem}
+
+    # Angular app: public client, Authorization Code + PKCE
+    spa:
+      redirect-uris: ${SPA_REDIRECT_URIS:http://127.0.0.1:4200/}
+      allowed-origins: ${SPA_ORIGINS:http://127.0.0.1:4200}
+
+    # agent-service's own identity (client credentials), used only to discover MCP tools
+    agent:
+      client-secret: ${AGENT_CLIENT_SECRET:agent-dev-secret}
+
+    # Demo users created on first start: ravi, priya (customers) and admin
+    demo-password: ${DEMO_USER_PASSWORD:password}
 
 management:
   endpoints:
@@ -15,3 +60,6 @@ management:
     health:
       probes:
         enabled: true
+logging:
+  level:
+    org.springframework.security: DEBUG

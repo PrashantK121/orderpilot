@@ -6,6 +6,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 
 import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,36 +25,46 @@ import com.orderpilot.agent.chat.ChatDtos.TicketSummary;
 
 import reactor.core.publisher.Flux;
 
+/** The caller always comes from the validated access token (@AuthenticationPrincipal), never from the body. */
 @Validated
 @RestController
 @RequestMapping("/api/chat")
 public class ChatController {
 
     private final ChatService chatService;
+    private final ConversationRepository conversations;
 
-    public ChatController(ChatService chatService) {
+    public ChatController(ChatService chatService, ConversationRepository conversations) {
         this.chatService = chatService;
+        this.conversations = conversations;
     }
 
     @PostMapping
-    public ChatAnswer chat(@Valid @RequestBody ChatRequest request) {
-        return chatService.chat(request.conversationId(), request.message(), request.category(), request.customerId());
+    public ChatAnswer chat(@Valid @RequestBody ChatRequest request, @AuthenticationPrincipal Jwt jwt) {
+        Caller caller = Caller.of(jwt);
+        conversations.claimOrVerify(request.conversationId(), caller.customerId());
+        return chatService.chat(caller, request.conversationId(), request.message(), request.category());
     }
 
     /** Server-Sent Events: each event's data is {"content":"...","sources":[...],"status":"..."}. */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<ChatChunk> stream(@Valid @RequestBody ChatRequest request) {
-        return chatService.stream(request.conversationId(), request.message(), request.category(), request.customerId());
+    public Flux<ChatChunk> stream(@Valid @RequestBody ChatRequest request, @AuthenticationPrincipal Jwt jwt) {
+        Caller caller = Caller.of(jwt);
+        conversations.claimOrVerify(request.conversationId(), caller.customerId());
+        return chatService.stream(caller, request.conversationId(), request.message(), request.category());
     }
 
     @GetMapping("/{conversationId}/history")
     public List<HistoryMessage> history(
-            @PathVariable @Pattern(regexp = ChatDtos.UUID_REGEX) String conversationId) {
+            @PathVariable @Pattern(regexp = ChatDtos.UUID_REGEX) String conversationId,
+            @AuthenticationPrincipal Jwt jwt) {
+        conversations.verify(conversationId, jwt.getSubject());
         return chatService.history(conversationId);
     }
 
     @PostMapping("/summary")
-    public TicketSummary summary(@Valid @RequestBody SummaryRequest request) {
+    public TicketSummary summary(@Valid @RequestBody SummaryRequest request, @AuthenticationPrincipal Jwt jwt) {
+        conversations.verify(request.conversationId(), jwt.getSubject());
         return chatService.summarize(request.conversationId());
     }
 }

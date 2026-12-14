@@ -5,7 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -26,23 +25,14 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.knuddels.jtokkit.Encodings;
-import com.knuddels.jtokkit.api.Encoding;
-import com.knuddels.jtokkit.api.EncodingType;
-import com.knuddels.jtokkit.api.IntArrayList;
 import com.orderpilot.agent.storage.ObjectStorage;
 
 /**
- * ETL pipeline: Extract (PDF pages) -> Transform (split into ~400-token chunks + metadata) -> Load (embed + pgvector).
+ * ETL pipeline: Extract (PDF pages) -> Transform (split into ~800-token chunks + metadata) -> Load (embed + pgvector).
  * Runs synchronously for now; Phase 8 moves it to a Kafka consumer.
  */
 @Service
 public class IngestionService {
-
-    private static final int CHUNK_SIZE_TOKENS = 200;
-    private static final int CHUNK_OVERLAP_TOKENS = 30;
-    private static final Encoding TOKEN_ENCODING = Encodings.newLazyEncodingRegistry()
-            .getEncoding(EncodingType.CL100K_BASE);
 
     private static final Logger log = LoggerFactory.getLogger(IngestionService.class);
 
@@ -77,13 +67,7 @@ public class IngestionService {
         });
 
         // 3. Transform: split into chunks and tag every chunk with metadata used for filters and citations
-        TokenTextSplitter splitter = TokenTextSplitter.builder()
-                .withChunkSize(CHUNK_SIZE_TOKENS)
-                .build();
-        List<Document> chunks = new ArrayList<>();
-        for (Document page : pages) {
-            chunks.addAll(splitPageWithOverlap(page, splitter));
-        }
+        List<Document> chunks = TokenTextSplitter.builder().build().apply(pages);
         if (chunks.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "No text found in the PDF (scanned images need OCR)");
@@ -135,29 +119,6 @@ public class IngestionService {
     }
 
     // ---------------------------------------------------------------------------------------
-
-    static List<Document> splitPageWithOverlap(Document page, TokenTextSplitter splitter) {
-        List<Document> pageChunks = splitter.apply(List.of(page));
-        List<Document> overlappingChunks = new ArrayList<>(pageChunks.size());
-        for (int i = 0; i < pageChunks.size(); i++) {
-            Document chunk = pageChunks.get(i);
-            if (i > 0) {
-                String previousText = pageChunks.get(i - 1).getText();
-                String overlap = trailingTokens(previousText, CHUNK_OVERLAP_TOKENS);
-                chunk = chunk.mutate().text(overlap + " " + chunk.getText()).build();
-            }
-            overlappingChunks.add(chunk);
-        }
-        return overlappingChunks;
-    }
-
-    private static String trailingTokens(String text, int tokenCount) {
-        List<Integer> tokens = TOKEN_ENCODING.encode(text).boxed();
-        int overlapStart = Math.max(0, tokens.size() - tokenCount);
-        IntArrayList overlap = new IntArrayList(tokens.size() - overlapStart);
-        tokens.subList(overlapStart, tokens.size()).forEach(overlap::add);
-        return TOKEN_ENCODING.decode(overlap);
-    }
 
     /** SHA-256 of the document text with whitespace normalised, so layout-only differences don't matter. */
     static String contentHash(List<Document> pages) {

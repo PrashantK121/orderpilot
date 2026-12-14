@@ -2,11 +2,10 @@ package com.orderpilot.agent.rag;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
-import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingResponse;
+import jakarta.validation.constraints.Pattern;
+
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
@@ -21,20 +20,15 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.orderpilot.agent.chat.ChatDtos;
 
-import jakarta.validation.constraints.Pattern;
-
 @Validated
 @RestController
 @RequestMapping("/api/documents")
 public class DocumentController {
 
     private final IngestionService ingestionService;
-    private final EmbeddingModel embeddingModel;
 
-   
-    public DocumentController(IngestionService ingestionService, EmbeddingModel embeddingModel) {
+    public DocumentController(IngestionService ingestionService) {
         this.ingestionService = ingestionService;
-        this.embeddingModel = embeddingModel;
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -54,12 +48,4 @@ public class DocumentController {
         ingestionService.delete(id);
         return ResponseEntity.noContent().build();
     }
-
-
-    @GetMapping("/ai/embedding")
-    public Map embed(@RequestParam(value = "message", defaultValue = "Tell me a joke") String message) {
-        EmbeddingResponse embeddingResponse = this.embeddingModel.embedForResponse(List.of(message));
-        return Map.of("embedding", embeddingResponse);
-    }
-
 }

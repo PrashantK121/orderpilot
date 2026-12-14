@@ -13,12 +13,31 @@
     <artifactId>auth-server</artifactId>
     <name>auth-server</name>
 
-    <!-- Skeleton only. Phase 5 adds Spring Authorization Server, JDBC storage (auth_db) and Spring Session (Redis). -->
     <dependencies>
+        <!-- Spring Authorization Server (part of Spring Security 7). Includes webmvc. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-webmvc</artifactId>
+            <artifactId>spring-boot-starter-security-oauth2-authorization-server</artifactId>
         </dependency>
+
+        <!-- Clients, users, authorizations and consents live in auth_db: any replica can serve any request -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- The login page needs a session between /login and /oauth2/authorize.
+             Kept in Redis, so the pods stay stateless and a user can hit any replica. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-session-data-redis</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>

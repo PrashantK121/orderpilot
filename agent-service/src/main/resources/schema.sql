@@ -13,3 +13,11 @@ CREATE TABLE IF NOT EXISTS documents (
 -- The unique index makes the check safe even when two pods receive the same upload at once.
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_content_hash ON documents (content_hash);
+
+-- Phase 5: who owns each conversation. Chat memory is keyed by conversation id only,
+-- so this table stops one user from reading or continuing another user's chat.
+CREATE TABLE IF NOT EXISTS conversations (
+    id         VARCHAR(36) PRIMARY KEY,
+    owner      VARCHAR(50) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

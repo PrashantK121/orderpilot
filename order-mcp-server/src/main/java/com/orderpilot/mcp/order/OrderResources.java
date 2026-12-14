@@ -1,8 +1,10 @@
 package com.orderpilot.mcp.order;
 
-
 import org.springframework.ai.mcp.annotation.McpResource;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
+
+import com.orderpilot.mcp.security.CurrentCustomer;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -28,8 +30,11 @@ public class OrderResources {
             name = "Order details",
             description = "Full details of one order as JSON",
             mimeType = "application/json")
+    @PreAuthorize("hasAuthority('SCOPE_orders.read')")
     public String order(String orderNumber) {
+        String customer = CurrentCustomer.id();
         return orders.findByNumber(orderNumber.strip().toUpperCase())
+                .filter(o -> customer.equals(o.customerId()))   // only the caller's own orders
                 .map(json::writeValueAsString)
                 .orElse("{\"error\":\"Order not found\"}");
     }

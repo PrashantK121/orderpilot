@@ -1,25 +1,25 @@
 import { Component, ElementRef, OnInit, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { AuthService } from '../auth/auth.service';
 import { CATEGORIES } from '../categories';
-import { ChatApi, ChatMessage, Source, TicketSummary } from './chat-api';
 import { MarkdownPipe } from '../pipe/markdown.pipe';
+import { ChatApi, ChatMessage, Source, TicketSummary } from './chat-api';
 
-const STORAGE_KEY = 'orderpilot.conversationId';
-const CUSTOMER_KEY = 'orderpilot.customerId';
-
-/** Demo users until Phase 5 adds real sign-in. */
-export const DEMO_CUSTOMERS = ['ravi', 'priya'] as const;
+/** One remembered conversation per user (another user's conversation would answer 404). */
+const STORAGE_PREFIX = 'orderpilot.conversationId.';
 
 @Component({
+  standalone: true,
   selector: 'app-chat',
   imports: [FormsModule, MarkdownPipe],
   templateUrl: './chat.html',
   styleUrl: './chat.scss',
-  standalone: true,
 })
 export class Chat implements OnInit {
   private readonly api = inject(ChatApi);
+  private readonly auth = inject(AuthService);
+  private readonly storageKey = STORAGE_PREFIX + (this.auth.user() ?? 'anonymous');
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
   readonly categories = CATEGORIES;
@@ -29,12 +29,10 @@ export class Chat implements OnInit {
   readonly ticket = signal<TicketSummary | null>(null);
   /** Live tool activity, e.g. "Checking the order…"; cleared when answer text arrives. */
   readonly status = signal<string | null>(null);
-  readonly customers = DEMO_CUSTOMERS;
 
   draft = '';
   /** '' = search all documents; otherwise only documents of this category */
   category = '';
-  customerId = localStorage.getItem(CUSTOMER_KEY) ?? DEMO_CUSTOMERS[0];
   conversationId = this.loadOrCreateId();
   private abort?: AbortController;
 
@@ -59,7 +57,7 @@ export class Chat implements OnInit {
     this.abort = new AbortController();
 
     try {
-      const stream = this.api.stream(this.conversationId, text, this.category || null, this.customerId, this.abort.signal);
+      const stream = this.api.stream(this.conversationId, text, this.category || null, this.abort.signal);
       for await (const chunk of stream) {
         if (chunk.error) {
           this.error.set(chunk.error);
@@ -85,12 +83,6 @@ export class Chat implements OnInit {
     }
   }
 
-  /** Switching the demo user starts a new conversation, like signing in as someone else. */
-  onCustomerChange(): void {
-    localStorage.setItem(CUSTOMER_KEY, this.customerId);
-    this.newChat();
-  }
-
   stop(): void {
     this.abort?.abort();
   }
@@ -107,7 +99,7 @@ export class Chat implements OnInit {
   newChat(): void {
     this.stop();
     this.conversationId = crypto.randomUUID();
-    localStorage.setItem(STORAGE_KEY, this.conversationId);
+    localStorage.setItem(this.storageKey, this.conversationId);
     this.messages.set([]);
     this.ticket.set(null);
     this.error.set(null);
@@ -161,10 +153,10 @@ export class Chat implements OnInit {
   }
 
   private loadOrCreateId(): string {
-    let id = localStorage.getItem(STORAGE_KEY);
+    let id = localStorage.getItem(this.storageKey);
     if (!id) {
       id = crypto.randomUUID();
-      localStorage.setItem(STORAGE_KEY, id);
+      localStorage.setItem(this.storageKey, id);
     }
     return id;
   }

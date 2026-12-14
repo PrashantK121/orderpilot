@@ -25,6 +25,12 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Phase 5: every MCP call needs a valid JWT from auth-server; tools check scopes and ownership -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+
         <!-- Orders live in their own database: orders_db -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -6,9 +6,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-
-import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,6 +17,7 @@ import com.orderpilot.mcp.order.OrderModels.OrderSummary;
 import com.orderpilot.mcp.order.OrderModels.ReturnPreview;
 import com.orderpilot.mcp.order.OrderModels.ReturnReason;
 import com.orderpilot.mcp.order.OrderModels.ReturnRequestResult;
+import com.orderpilot.mcp.security.CurrentCustomer;
 
 /**
  * MCP tools. Each @McpTool method becomes a tool; Spring AI builds its JSON schema
@@ -27,8 +28,10 @@ import com.orderpilot.mcp.order.OrderModels.ReturnRequestResult;
  *   2. create_return_request  -> refused with CONFIRMATION_REQUIRED unless the customer's accepted
  *                                deduction matches the current deduction exactly
  *
- * Phase 5 note: customerId is a parameter only for now. Once OAuth is in place the customer
- * comes from the access token, so the model can never ask for another customer's orders.
+ * Security (Phase 5):
+ *   - each tool needs a scope in the caller's token (@PreAuthorize): orders.read or orders.write
+ *   - the customer is the token's subject, never a parameter, and every order is checked to belong
+ *     to that customer. Someone else's order looks exactly like a missing one (no information leak).
  */
 @Component
 public class OrderTools {
@@ -44,18 +47,19 @@ public class OrderTools {
     @McpTool(name = "get_order_status",
             description = "Get the status, delivery date, carrier, tracking number and items of one order.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, idempotentHint = true))
+    @PreAuthorize("hasAuthority('SCOPE_orders.read')")
     public OrderDetails getOrderStatus(
             @McpToolParam(description = "Order number, for example OP-1042", required = true) String orderNumber) {
-        return orders.findByNumber(normalise(orderNumber))
+        return ownedOrder(normalise(orderNumber))
                 .orElseThrow(() -> new IllegalArgumentException("No order found with number " + orderNumber));
     }
 
     @McpTool(name = "list_customer_orders",
-            description = "List a customer's orders, newest first.",
+            description = "List the signed-in customer's orders, newest first.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, idempotentHint = true))
-    public List<OrderSummary> listCustomerOrders(
-            @McpToolParam(description = "Customer id, for example ravi", required = true) String customerId) {
-        return orders.findByCustomer(customerId.strip().toLowerCase());
+    @PreAuthorize("hasAuthority('SCOPE_orders.read')")
+    public List<OrderSummary> listCustomerOrders() {
+        return orders.findByCustomer(CurrentCustomer.id());
     }
 
     @McpTool(name = "preview_return",
@@ -64,13 +68,14 @@ public class OrderTools {
                     refund amount and any deduction (e.g. return shipping fee). Changes nothing.
                     Always call this before create_return_request and tell the customer the result.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, idempotentHint = true))
+    @PreAuthorize("hasAuthority('SCOPE_orders.read')")
     public ReturnPreview previewReturn(
             @McpToolParam(description = "Order number, for example OP-1043", required = true) String orderNumber,
             @McpToolParam(description = "Why the item is returned: DAMAGED, WRONG_ITEM or CHANGED_MIND",
                     required = true) ReturnReason reason) {
 
         String number = normalise(orderNumber);
-        OrderDetails order = orders.findByNumber(number).orElse(null);
+        OrderDetails order = ownedOrder(number).orElse(null);
         Optional<String> refusal = refusal(order, number, reason);
         if (refusal.isPresent()) {
             return new ReturnPreview(false, number, reason, order == null ? null : order.totalInr(),
@@ -95,6 +100,7 @@ public class OrderTools {
                     If preview_return showed a deduction, pass that exact amount in acceptedDeductionInr;
                     otherwise the request is refused with status CONFIRMATION_REQUIRED.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true))
+    @PreAuthorize("hasAuthority('SCOPE_orders.write')")
     @Transactional
     public ReturnRequestResult createReturnRequest(
             @McpToolParam(description = "Order number, for example OP-1043", required = true) String orderNumber,
@@ -105,7 +111,7 @@ public class OrderTools {
             @McpToolParam(description = "Optional extra details from the customer", required = false) String details) {
 
         String number = normalise(orderNumber);
-        OrderDetails order = orders.findByNumber(number).orElse(null);
+        OrderDetails order = ownedOrder(number).orElse(null);
         Optional<String> refusal = refusal(order, number, reason);
         if (refusal.isPresent()) {
             return ReturnRequestResult.refused(number, refusal.get());
@@ -140,6 +146,12 @@ public class OrderTools {
             return Optional.of("A return request already exists for this order.");
         }
         return returnPolicy.refusalReason(order, reason, LocalDate.now());
+    }
+
+    /** The order, only if it belongs to the signed-in customer. */
+    private Optional<OrderDetails> ownedOrder(String number) {
+        String customer = CurrentCustomer.id();
+        return orders.findByNumber(number).filter(o -> customer.equals(o.customerId()));
     }
 
     private static String normalise(String orderNumber) {

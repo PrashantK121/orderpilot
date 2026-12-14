@@ -9,17 +9,25 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 
+import com.orderpilot.agent.security.McpCallerToken;
+
 /**
  * Lets the UI show "Checking order status…" while a tool runs.
  *
  * How: every tool callback is wrapped. The wrapper looks for a listener in the request's ToolContext,
  * tells it which tool is starting, then calls the real tool WITHOUT the listener in the context
  * (Spring AI would otherwise send every ToolContext entry to the MCP server as request metadata).
+ *
+ * Phase 5: the same way, the user's access token travels in the ToolContext. It is removed from the
+ * context (never sent as metadata) and made available to the MCP client's Authorization header instead.
  */
 public final class ToolActivity {
 
     /** ToolContext key for the per-request listener. */
     public static final String LISTENER_KEY = "orderpilot.toolListener";
+
+    /** ToolContext key for the signed-in user's access token. */
+    public static final String USER_TOKEN_KEY = "orderpilot.userToken";
 
     private ToolActivity() {
     }
@@ -67,10 +75,13 @@ public final class ToolActivity {
             }
             Map<String, Object> context = new HashMap<>(toolContext.getContext());
             Object listener = context.remove(LISTENER_KEY);
+            Object token = context.remove(USER_TOKEN_KEY);
             if (listener instanceof Consumer<?> consumer) {
                 ((Consumer<String>) consumer).accept(getToolDefinition().name());
             }
-            return delegate.call(toolInput, new ToolContext(context));
+            ToolContext clean = new ToolContext(context);
+            return McpCallerToken.callAs(token == null ? null : token.toString(),
+                    () -> delegate.call(toolInput, clean));
         }
     }
 }

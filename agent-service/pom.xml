@@ -33,7 +33,19 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
-        <!-- Phase 1: Postgres for chat memory (state lives in the DB, not the pod) -->
+        <!-- Phase 5 security:
+             - resource server: the Angular app calls /api with the user's access token (JWT)
+             - client: agent-service's own token (client credentials) to discover MCP tools -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-client</artifactId>
+        </dependency>
+
+        <!-- Postgres: chat memory, documents table, vectors -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
@@ -43,7 +55,8 @@
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- Spring AI: OpenAI (SDK-based in 2.0). Swap for the Anthropic or Ollama starter to change provider. -->
+
+        <!-- Spring AI: chat model (OpenAI starter, pointed at Groq) -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-model-openai</artifactId>
@@ -69,7 +82,7 @@
             <artifactId>spring-ai-pdf-document-reader</artifactId>
         </dependency>
         <dependency>
-            <!-- QuestionAnswerAdvisor -->
+            <!-- QuestionAnswerAdvisor (renamed in Spring AI 2.0, was spring-ai-advisors-vector-store) -->
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-vector-store-advisor</artifactId>
         </dependency>
@@ -78,15 +91,11 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-rag</artifactId>
         </dependency>
-	<!-- Phase 4: MCP client (Streamable HTTP, JDK HttpClient) -->
+
+        <!-- Phase 4: MCP client (Streamable HTTP, JDK HttpClient) -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-mcp-client</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.knuddels</groupId>
-            <artifactId>jtokkit</artifactId>
-            <version>1.1.0</version>
         </dependency>
 
         <!-- Phase 2: object storage for uploaded files (S3 API) -->
@@ -99,11 +108,6 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc-test</artifactId>
             <scope>test</scope>
-        </dependency>
-	<dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-devtools</artifactId>
-            <optional>true</optional>
         </dependency>
     </dependencies>
 

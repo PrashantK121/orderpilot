@@ -1,0 +1,81 @@
+package com.orderpilot.agent.security;
+
+import java.util.Map;
+
+import org.springframework.ai.mcp.customizer.McpClientCustomizer;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
+import io.modelcontextprotocol.common.McpTransportContext;
+
+/**
+ * Adds an access token to every request from the MCP client to order-mcp-server.
+ *
+ *   tool call for a user  -> that user's token (relayed): the MCP server sees the real customer,
+ *                            checks scopes and that the order is theirs
+ *   no user (startup: initialize, tools/list) -> agent-service's own client-credentials token,
+ *                            which can discover tools but cannot call them (no orders.* scope)
+ */
+@Configuration
+public class McpAuthConfig {
+
+    static final String SERVICE_REGISTRATION = "orderpilot-agent";
+    private static final String USER_TOKEN = "orderpilot.userToken";
+
+    /** Captures the user's token on the calling thread, before the MCP client goes async. */
+    @Bean
+    McpClientCustomizer<McpClient.SyncSpec> mcpCallerContext() {
+        return (name, spec) -> spec.transportContextProvider(() -> {
+            String token = McpCallerToken.current();
+            return token == null ? McpTransportContext.EMPTY
+                    : McpTransportContext.create(Map.of(USER_TOKEN, token));
+        });
+    }
+
+
+
+    /** Client-credentials tokens outside any web request; cached until shortly before they expire. */
+    @Bean
+    OAuth2AuthorizedClientManager serviceClientManager(ClientRegistrationRepository registrations,
+                                                       OAuth2AuthorizedClientService authorizedClients) {
+        var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(registrations, authorizedClients);
+        manager.setAuthorizedClientProvider(OAuth2AuthorizedClientProviderBuilder.builder()
+                .clientCredentials()
+                .build());
+        return manager;
+    }
+
+    /** Sets the Authorization header on each HTTP request of the MCP client. */
+
+    @Bean
+    McpClientCustomizer<HttpClientStreamableHttpTransport.Builder> mcpBearerToken(
+            OAuth2AuthorizedClientManager serviceClientManager) {
+        McpSyncHttpClientRequestCustomizer addToken = (builder, method, endpoint, body, context) -> {
+            Object userToken = context.get(USER_TOKEN);
+            String token = userToken != null ? userToken.toString() : serviceToken(serviceClientManager);
+            builder.header("Authorization", "Bearer " + token);
+        };
+        return (name, transport) -> transport.httpRequestCustomizer(addToken);
+    }
+
+    private static String serviceToken(OAuth2AuthorizedClientManager manager) {
+        OAuth2AuthorizedClient client = manager.authorize(OAuth2AuthorizeRequest
+                .withClientRegistrationId(SERVICE_REGISTRATION)
+                .principal(SERVICE_REGISTRATION)
+                .build());
+        if (client == null) {
+            throw new IllegalStateException("Could not get a token for " + SERVICE_REGISTRATION);
+        }
+        return client.getAccessToken().getTokenValue();
+    }
+}

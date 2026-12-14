@@ -18,18 +18,14 @@ public final class ChatDtos {
     /** Lowercase words with dashes, e.g. "returns-policy". Also keeps filter expressions injection-safe. */
     public static final String CATEGORY_REGEX = "^[a-z][a-z-]{1,39}$";
 
-    /** Demo customer id (e.g. "ravi"). Phase 5 replaces this with the user from the OAuth token. */
-    public static final String CUSTOMER_REGEX = "^[a-z]{2,30}$";
-
     /**
      * category is optional: when set, retrieval only searches documents of that category.
-     * customerId is optional and TEMPORARY: until Phase 5 the UI says who is "signed in".
+     * Who is asking is NOT part of the request: it comes from the access token (see Caller).
      */
     public record ChatRequest(
             @NotBlank @Pattern(regexp = UUID_REGEX) String conversationId,
             @NotBlank @Size(max = 4000) String message,
-            @Pattern(regexp = CATEGORY_REGEX) String category,
-            @Pattern(regexp = CUSTOMER_REGEX) String customerId) {
+            @Pattern(regexp = CATEGORY_REGEX) String category) {
     }
 
     public record ChatAnswer(String conversationId, String answer, List<Source> sources) {

@@ -2,14 +2,6 @@
   <header class="bar">
     <h1>Support chat</h1>
     <div class="actions">
-      <label class="who">
-        Signed in as
-        <select name="customer" [(ngModel)]="customerId" (ngModelChange)="onCustomerChange()" [disabled]="streaming()">
-          @for (c of customers; track c) {
-            <option [value]="c">{{ c }}</option>
-          }
-        </select>
-      </label>
       <button type="button" (click)="summarize()" [disabled]="streaming() || messages().length === 0">
         Create ticket
       </button>

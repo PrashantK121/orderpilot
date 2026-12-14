@@ -1,6 +1,12 @@
 <nav class="topnav">
   <span class="brand">OrderPilot</span>
   <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Chat</a>
-  <a routerLink="/documents" routerLinkActive="active">Documents</a>
+  @if (auth.isAdmin()) {
+    <a routerLink="/documents" routerLinkActive="active">Documents</a>
+  }
+  @if (auth.user(); as user) {
+    <span class="user">{{ user }}</span>
+    <button type="button" class="logout" (click)="auth.logout()">Sign out</button>
+  }
 </nav>
 <router-outlet />

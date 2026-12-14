@@ -316,3 +316,19 @@ chat "No, forget it"                                  # no return created
 chat "Actually yes, I accept the 99 INR deduction"   # create_return_request(acceptedDeductionInr=99.00) -> REQUESTED
 ```
 Server-side check without the agent (MCP Inspector or curl): call `create_return_request` for a CHANGED_MIND return without `acceptedDeductionInr` → `CONFIRMATION_REQUIRED`.
+
+## Phase 5: OAuth2 security
+
+| Piece | What it does |
+|---|---|
+| auth-server | Spring Authorization Server. Clients, users, tokens in `auth_db`; login session in Redis; one shared signing key |
+| Angular | Authorization Code + PKCE (`angular-oauth2-oidc`); sends the access token to `/api` |
+| agent-service | Resource server. User = token `sub`. `/api/documents` needs role ADMIN + scope `documents.write`. Conversations are owned by their first user |
+| agent → MCP | Tool calls relay the **user's** token. Startup discovery (`tools/list`) uses agent-service's own client-credentials token (`mcp.discover`, can't call tools) |
+| order-mcp-server | Resource server. `orders.read` / `orders.write` per tool (`@PreAuthorize`); customer from the token; other customers' orders look "not found" |
+
+Users (password `password`): `ravi`, `priya` (CUSTOMER), `admin` (ADMIN).
+Open the app at **http://127.0.0.1:4200** (Spring Authorization Server rejects `localhost` redirect URIs).
+
+Kubernetes: set `AUTH_ISSUER` to the Ingress URL, mount the signing key from a Secret
+(`AUTH_PRIVATE_KEY=file:/...`, `AUTH_PUBLIC_KEY=file:/...`), and set real `AGENT_CLIENT_SECRET` / redirect URIs. No code changes.

@@ -28,6 +28,27 @@ spring:
     problemdetails:
       enabled: true
 
+  security:
+    oauth2:
+      # Incoming: the user's access token from the Angular app.
+      # Keys come from the internal URL; the "iss" claim must equal the public issuer.
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_ISSUER:http://localhost:8080}
+          jwk-set-uri: ${AUTH_JWK_SET_URI:http://localhost:9000/oauth2/jwks}
+      # Outgoing: agent-service's own identity, used only to list the MCP tools at startup
+      client:
+        registration:
+          orderpilot-agent:
+            provider: orderpilot
+            client-id: orderpilot-agent
+            client-secret: ${AGENT_CLIENT_SECRET:agent-dev-secret}
+            authorization-grant-type: client_credentials
+            scope: mcp.discover
+        provider:
+          orderpilot:
+            token-uri: ${AUTH_TOKEN_URI:http://localhost:9000/oauth2/token}
+
   ai:
     # Chat: Groq (OpenAI-compatible), through the OpenAI starter
     openai:

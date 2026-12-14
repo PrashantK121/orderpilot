@@ -44,7 +44,7 @@ public class ChatService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatService.class);
 
-    /** {customerId} is filled per request. Until Phase 5 it comes from the UI; then from the OAuth token. */
+    /** {customerId} is filled per request from the signed-in user's access token. */
     private static final String SYSTEM_PROMPT = """
             You are OrderPilot, the support assistant for an online store.
             The signed-in customer's id is: {customerId}
@@ -109,14 +109,17 @@ public class ChatService {
                         ragAdvisor,
                         new SimpleLoggerAdvisor())
                 .defaultToolCallbacks(observed)
+                // Groq rejects the "reasoning_content" field that Spring AI otherwise sends back on
+                // assistant messages during the tool-calling loop (reasoning models like gpt-oss).
+                // Provider-specific: remove this if you move to a provider that needs the replay (e.g. DeepSeek).
                 .defaultOptions(OpenAiChatOptions.builder()
-                    .replayReasoningContent(false))
+                        .replayReasoningContent(false))
                 .build();
     }
 
     /** Blocking call: whole answer plus the sources it was based on. */
-    public ChatAnswer chat(String conversationId, String message, String category, String customerId) {
-        ChatClientResponse response = request(conversationId, message, category, customerId, name -> { })
+    public ChatAnswer chat(Caller caller, String conversationId, String message, String category) {
+        ChatClientResponse response = request(caller, conversationId, message, category, name -> { })
                 .call()
                 .chatClientResponse();
         return new ChatAnswer(conversationId, textOf(response), sourcesOf(response));
@@ -127,13 +130,13 @@ public class ChatService {
      * - tool status events ("Checking the order…"), pushed by the tool wrapper while tools run
      * - the answer itself: sources first, then the text token by token
      */
-    public Flux<ChatChunk> stream(String conversationId, String message, String category, String customerId) {
+    public Flux<ChatChunk> stream(Caller caller, String conversationId, String message, String category) {
         Sinks.Many<ChatChunk> toolEvents = Sinks.many().unicast().onBackpressureBuffer();
         Consumer<String> onToolStart = toolName ->
                 toolEvents.tryEmitNext(ChatChunk.status(ToolActivity.label(toolName)));
 
         AtomicBoolean sourcesSent = new AtomicBoolean(false);
-        Flux<ChatChunk> answer = request(conversationId, message, category, customerId, onToolStart)
+        Flux<ChatChunk> answer = request(caller, conversationId, message, category, onToolStart)
                 .stream()
                 .chatClientResponse()
                 .map(r -> ChatChunk.text(
@@ -184,13 +187,16 @@ public class ChatService {
 
     // ---------------------------------------------------------------------------------------
 
-    private ChatClient.ChatClientRequestSpec request(String conversationId, String message, String category,
-                                                     String customerId, Consumer<String> onToolStart) {
+    private ChatClient.ChatClientRequestSpec request(Caller caller, String conversationId, String message,
+                                                     String category, Consumer<String> onToolStart) {
         return supportClient.prompt()
-                .system(s -> s.param("customerId", StringUtils.hasText(customerId) ? customerId : "unknown"))
+                .system(s -> s.param("customerId", caller.customerId()))
                 .user(message)
                 .advisors(params(conversationId, category))
-                .toolContext(Map.of(ToolActivity.LISTENER_KEY, onToolStart));
+                // Both entries are taken out by ToolActivity; the token becomes the MCP Authorization header
+                .toolContext(Map.of(
+                        ToolActivity.LISTENER_KEY, onToolStart,
+                        ToolActivity.USER_TOKEN_KEY, caller.accessToken()));
     }
 
     /** A short, safe message for the UI; details stay in the log. */

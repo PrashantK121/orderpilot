@@ -2,6 +2,8 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
+import { AuthService } from '../auth/auth.service';
+
 export interface Source {
   documentId: string;
   fileName: string;
@@ -36,6 +38,7 @@ export interface TicketSummary {
 @Injectable({ providedIn: 'root' })
 export class ChatApi {
   private readonly http = inject(HttpClient);
+  private readonly auth = inject(AuthService);
 
   /**
    * Streams the answer from POST /api/chat/stream.
@@ -47,15 +50,23 @@ export class ChatApi {
     conversationId: string,
     message: string,
     category: string | null,
-    customerId: string | null,
     signal?: AbortSignal,
   ): AsyncGenerator<ChatChunk> {
     const res = await fetch('/api/chat/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ conversationId, message, category, customerId }),
+      // fetch() skips Angular interceptors, so add the token here
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${this.auth.accessToken()}`,
+      },
+      body: JSON.stringify({ conversationId, message, category }),
       signal,
     });
+    if (res.status === 401) {
+      this.auth.login(); // token expired: sign in again
+      throw new Error('Your session expired. Signing you in again…');
+    }
     if (!res.ok || !res.body) {
       throw new Error(`Chat failed (HTTP ${res.status})`);
     }

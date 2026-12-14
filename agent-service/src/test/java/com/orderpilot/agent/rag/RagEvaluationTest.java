@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
 
+import com.orderpilot.agent.chat.Caller;
 import com.orderpilot.agent.chat.ChatService;
 
 /**
@@ -47,7 +48,7 @@ class RagEvaluationTest {
 
         for (String q : questions) {
             // Fresh conversation per question so memory doesn't influence the result
-            String answer = chatService.chat(UUID.randomUUID().toString(), q, null, null).answer();
+            String answer = chatService.chat(new Caller("eval", "no-token"), UUID.randomUUID().toString(), q, null).answer();
             List<Document> context = vectorStore.similaritySearch(
                     SearchRequest.builder().query(q).topK(4).build());
 
