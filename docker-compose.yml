@@ -75,6 +75,35 @@ services:
   # Infra only:        docker compose up -d
   # Infra + apps:      docker compose --profile apps up -d --build --scale agent-service=2 --scale order-mcp-server=2 --scale auth-server=2
 
+  # ---------- Phase 7b: observability (infra, starts without the "apps" profile) ----------
+  # Traces: http://localhost:9411
+  zipkin:
+    image: openzipkin/zipkin:3
+    ports:
+      - "9411:9411"
+
+  # Metrics: http://localhost:9090 (finds every replica through Docker DNS)
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  # Dashboards: http://localhost:3000 (admin / admin), "OrderPilot" dashboard is pre-loaded
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
   # Public issuer = what the browser sees (nginx). Services fetch keys/tokens on the internal URL.
   auth-server:
     profiles: ["apps"]
@@ -91,6 +120,7 @@ services:
       SPA_ORIGINS: http://127.0.0.1:4200
       AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:-agent-dev-secret}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-password}
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
     # No host port: reached through nginx (login page, /oauth2/*, /.well-known/*)
     depends_on:
       postgres:
@@ -118,6 +148,7 @@ services:
       AUTH_JWK_SET_URI: http://auth-server:9000/oauth2/jwks
       AUTH_TOKEN_URI: http://auth-server:9000/oauth2/token
       AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:-agent-dev-secret}
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-orderpilot}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-orderpilot-secret}
       REDIS_HOST: redis
@@ -147,6 +178,7 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-orderpilot}
       AUTH_ISSUER: http://localhost:8080
       AUTH_JWK_SET_URI: http://auth-server:9000/oauth2/jwks
+      ZIPKIN_URL: http://zipkin:9411/api/v2/spans
     # No host port: reached through nginx at http://localhost:8080/mcp
     depends_on:
       postgres:

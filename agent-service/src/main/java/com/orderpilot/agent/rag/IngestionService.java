@@ -39,14 +39,22 @@ public class IngestionService {
     private final VectorStore vectorStore;
     private final ObjectStorage storage;
     private final DocumentRepository repository;
+    private final com.orderpilot.agent.ai.UsageMetrics usageMetrics;
+    private final String embeddingModel;
 
-    public IngestionService(VectorStore vectorStore, ObjectStorage storage, DocumentRepository repository) {
+    public IngestionService(VectorStore vectorStore, ObjectStorage storage, DocumentRepository repository,
+                            com.orderpilot.agent.ai.UsageMetrics usageMetrics,
+                            @org.springframework.beans.factory.annotation.Value(
+                                    "${spring.ai.google.genai.embedding.text.model:gemini-embedding-001}")
+                            String embeddingModel) {
         this.vectorStore = vectorStore;
         this.storage = storage;
         this.repository = repository;
+        this.usageMetrics = usageMetrics;
+        this.embeddingModel = embeddingModel;
     }
 
-    public DocumentRecord ingest(MultipartFile file, String category) throws IOException {
+    public DocumentRecord ingest(MultipartFile file, String category, String uploadedBy) throws IOException {
         String fileName = safeFileName(file.getOriginalFilename());
         if (file.isEmpty() || !fileName.toLowerCase().endsWith(".pdf")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Please upload a non-empty PDF file");
@@ -101,7 +109,12 @@ public class IngestionService {
             throw e;
         }
 
-        log.info("Ingested {} ({} pages, {} chunks)", fileName, pages.size(), chunks.size());
+        // Phase 7b: embedding cost in Grafana. Gemini's embedding API reports no token count,
+        // so estimate ~4 characters per token from the text that was embedded.
+        long tokens = chunks.stream().mapToLong(c -> c.getText() == null ? 0 : c.getText().length()).sum() / 4;
+        usageMetrics.recordEmbedding(uploadedBy, embeddingModel, tokens);
+
+        log.info("Ingested {} ({} pages, {} chunks, ~{} embedding tokens)", fileName, pages.size(), chunks.size(), tokens);
         return record;
     }
 

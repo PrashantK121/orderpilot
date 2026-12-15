@@ -1,0 +1,27 @@
+# Scrapes every replica of each service. dns_sd_configs asks Docker's DNS for all containers
+# behind a service name, so "docker compose --scale agent-service=3" needs no config change.
+# (Kubernetes: use kubernetes_sd_configs or a ServiceMonitor instead.)
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: agent-service
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [agent-service]
+        type: A
+        port: 8080
+
+  - job_name: order-mcp-server
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [order-mcp-server]
+        type: A
+        port: 8081
+
+  - job_name: auth-server
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [auth-server]
+        type: A
+        port: 9000

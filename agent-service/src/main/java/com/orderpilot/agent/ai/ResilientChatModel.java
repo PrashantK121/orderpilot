@@ -5,6 +5,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,8 +35,8 @@ public class ResilientChatModel implements ChatModel {
     private static final Logger log = LoggerFactory.getLogger(ResilientChatModel.class);
 
     /**
-     * No model name here: ChatClient merges these defaults into every prompt. Left empty,
-     * each provider uses its own model (gpt-oss on Groq, Gemini on the fallback).
+     * Provider-neutral defaults that ChatClient merges into every prompt. The model name is
+     * set per provider just before each call (forModel).
      */
     private static final ChatOptions NEUTRAL_OPTIONS = OpenAiChatOptions.builder().build();
 
@@ -44,9 +46,16 @@ public class ResilientChatModel implements ChatModel {
     private final CircuitBreaker breaker;
     private final Duration callTimeout;
     private final Duration firstTokenTimeout;
+    private final MeterRegistry registry;
 
     public ResilientChatModel(String name, ChatModel primary, ChatModel fallback, CircuitBreaker breaker,
-                              Duration callTimeout, Duration firstTokenTimeout) {
+                              Duration callTimeout, Duration firstTokenTimeout, MeterRegistry registry) {
+        this.registry = registry;
+        // orderpilot_llm_circuit_open{model="large|small"}: 1 while the breaker is open (Grafana)
+        Gauge.builder("orderpilot.llm.circuit.open", breaker,
+                        b -> b.getState() == CircuitBreaker.State.OPEN ? 1 : 0)
+                .tag("model", name)
+                .register(registry);
         this.name = name;
         this.primary = primary;
         this.fallback = fallback;
@@ -62,6 +71,7 @@ public class ResilientChatModel implements ChatModel {
         }
         if (!breaker.tryAcquirePermission()) {
             log.debug("{}: circuit open, using the fallback model", name);
+            countFallback("circuit_open");
             return fallback.call(forModel(prompt, fallback));
         }
         long start = System.nanoTime();
@@ -75,6 +85,7 @@ public class ResilientChatModel implements ChatModel {
         } catch (RuntimeException e) {
             breaker.onError(System.nanoTime() - start, TimeUnit.NANOSECONDS, e);
             log.warn("{}: primary model failed ({}), using the fallback model", name, e.toString());
+            countFallback("error");
             return fallback.call(forModel(prompt, fallback));
         }
     }
@@ -87,6 +98,7 @@ public class ResilientChatModel implements ChatModel {
         return Flux.defer(() -> {
             if (!breaker.tryAcquirePermission()) {
                 log.debug("{}: circuit open, streaming from the fallback model", name);
+                countFallback("circuit_open");
                 return fallback.stream(forModel(prompt, fallback));
             }
             long start = System.nanoTime();
@@ -104,27 +116,34 @@ public class ResilientChatModel implements ChatModel {
                         }
                         log.warn("{}: primary model failed before answering ({}), using the fallback model",
                                 name, e.toString());
+                        countFallback("error");
                         return fallback.stream(forModel(prompt, fallback));
                     });
         });
     }
 
-    /** Spring AI 2.0 builds each prompt's options from getOptions(). Must be OpenAI-typed, with no model name. */
+    /**
+     * Spring AI 2.0: ChatClient builds every prompt's options from getOptions().
+     * Not overriding it gives generic DefaultChatOptions, which OpenAiChatModel cannot use
+     * (ClassCastException). Returning OpenAiChatOptions without a model name keeps the
+     * options OpenAI-typed and lets each provider use its own model.
+     */
     @Override
     public ChatOptions getOptions() {
         return NEUTRAL_OPTIONS;
     }
 
+    /** Older name of getOptions(), deprecated in 2.0; kept consistent. */
     @Override
     @SuppressWarnings("deprecation")
     public ChatOptions getDefaultOptions() {
         return NEUTRAL_OPTIONS;
     }
-    public CircuitBreaker.State state() {
-        return breaker.getState();
-    }
 
-    /** Set the prompt's model to the provider that will answer: gpt-oss on Groq, Gemini on the fallback. */
+    /**
+     * The prompt's options carry a model name (OpenAiChatOptions fills in a default, gpt-5-mini).
+     * Set it to the model of the provider that will actually answer: gpt-oss on Groq, Gemini on the fallback.
+     */
     private static Prompt forModel(Prompt prompt, ChatModel target) {
         ChatOptions options = prompt.getOptions();
         String model = target.getOptions() == null ? null : target.getOptions().getModel();
@@ -134,5 +153,14 @@ public class ResilientChatModel implements ChatModel {
         ChatOptions.Builder<?> builder = options.mutate();
         builder.model(model);
         return new Prompt(prompt.getInstructions(), builder.build());
+    }
+
+    /** orderpilot_llm_fallback_total{model, reason="error|circuit_open"} */
+    private void countFallback(String reason) {
+        registry.counter("orderpilot.llm.fallback", "model", name, "reason", reason).increment();
+    }
+
+    public CircuitBreaker.State state() {
+        return breaker.getState();
     }
 }

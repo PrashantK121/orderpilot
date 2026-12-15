@@ -4,6 +4,7 @@ import java.time.Duration;
 
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 
 import org.slf4j.Logger;
@@ -24,7 +25,7 @@ import org.springframework.util.StringUtils;
  * Model routing and fallback.
  *
  *   chatModel (primary bean)  large model (gpt-oss-120b on Groq)  -> fallback: Gemini
- *   smallChatModel            small model (llama-3.1-8b on Groq)  -> fallback: Gemini
+ *   smallChatModel            small model (gpt-oss-20b on Groq)  -> fallback: Gemini
  *                             for routing and reviewing replies: cheaper and faster
  *
  * All models use the OpenAI-compatible API, so switching providers is configuration only.
@@ -38,19 +39,20 @@ public class ModelConfig {
     @Bean
     @Primary
     ResilientChatModel resilientChatModel(OpenAiChatModel openAiChatModel, AiProperties ai,
-                                          ObjectProvider<ObservationRegistry> observations) {
+                                          ObjectProvider<ObservationRegistry> observations, MeterRegistry meters) {
         return new ResilientChatModel("large", openAiChatModel, fallbackModel(ai, observations),
-                breaker("llm-large"), ai.callTimeout(), ai.firstTokenTimeout());
+                breaker("llm-large"), ai.callTimeout(), ai.firstTokenTimeout(), meters);
     }
 
     /** Small model + fallback, for cheap classification and checking work. */
     @Bean
     ResilientChatModel smallChatModel(AiProperties ai, ObjectProvider<ObservationRegistry> observations,
                                       @Value("${spring.ai.openai.base-url}") String groqUrl,
-                                      @Value("${spring.ai.openai.api-key}") String groqKey) {
+                                      @Value("${spring.ai.openai.api-key}") String groqKey,
+                                      MeterRegistry meters) {
         ChatModel small = openAiCompatible(groqUrl, groqKey, ai.smallModel(), observations);
         return new ResilientChatModel("small", small, fallbackModel(ai, observations),
-                breaker("llm-small"), ai.callTimeout(), ai.firstTokenTimeout());
+                breaker("llm-small"), ai.callTimeout(), ai.firstTokenTimeout(), meters);
     }
 
     @Bean

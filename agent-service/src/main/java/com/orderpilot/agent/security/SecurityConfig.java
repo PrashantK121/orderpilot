@@ -31,7 +31,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         // The SSE answer continues on an async dispatch; the request was already authorized
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
-                        .requestMatchers("/actuator/health/**", "/actuator/info", "/error").permitAll()
+                        // prometheus: scraped inside the cluster network; nginx blocks /actuator from outside
+                        .requestMatchers("/actuator/health/**", "/actuator/info", "/actuator/prometheus", "/error").permitAll()
                         // Knowledge base: the app must have the scope AND the user must be an admin
                         .requestMatchers("/api/documents/**").access(adminWithScope("documents.write"))
                         // Staff approvals (human in the loop): ADMIN role AND returns.approve scope

@@ -1,11 +1,17 @@
 package com.orderpilot.agent.security;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
 import io.modelcontextprotocol.common.McpTransportContext;
+import io.micrometer.tracing.TraceContext;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
+
+import org.springframework.beans.factory.ObjectProvider;
 
 import org.springframework.ai.mcp.customizer.McpClientCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -31,13 +37,32 @@ public class McpAuthConfig {
 
     static final String SERVICE_REGISTRATION = "orderpilot-agent";
     private static final String USER_TOKEN = "orderpilot.userToken";
+    private static final String TRACE_HEADERS = "orderpilot.traceHeaders";
 
-    /** Captures the user's token on the calling thread, before the MCP client goes async. */
+    /**
+     * Captures, on the calling thread (before the MCP client goes async):
+     * - the user's token
+     * - the current trace (Phase 7b), so the MCP server's spans join the same trace in Zipkin
+     *   (the MCP client's JDK HttpClient is not instrumented automatically)
+     */
     @Bean
-    McpClientCustomizer<McpClient.SyncSpec> mcpCallerContext() {
+    McpClientCustomizer<McpClient.SyncSpec> mcpCallerContext(ObjectProvider<Tracer> tracer,
+                                                             ObjectProvider<Propagator> propagator) {
         return (name, spec) -> spec.transportContextProvider(() -> {
+            Map<String, Object> values = new HashMap<>();
             String token = McpCallerToken.current();
-            return token == null ? McpTransportContext.EMPTY : McpTransportContext.create(Map.of(USER_TOKEN, token));
+            if (token != null) {
+                values.put(USER_TOKEN, token);
+            }
+            Tracer t = tracer.getIfAvailable();
+            Propagator p = propagator.getIfAvailable();
+            if (t != null && p != null && t.currentTraceContext().context() != null) {
+                TraceContext current = t.currentTraceContext().context();
+                Map<String, String> headers = new HashMap<>();
+                p.inject(current, headers, Map::put);
+                values.put(TRACE_HEADERS, headers);
+            }
+            return values.isEmpty() ? McpTransportContext.EMPTY : McpTransportContext.create(values);
         });
     }
 
@@ -53,6 +78,9 @@ public class McpAuthConfig {
             Object userToken = context.get(USER_TOKEN);
             String token = userToken != null ? userToken.toString() : serviceToken(serviceClientManager);
             builder.header("Authorization", "Bearer " + token);
+            if (context.get(TRACE_HEADERS) instanceof Map<?, ?> trace) {
+                trace.forEach((k, v) -> builder.header(String.valueOf(k), String.valueOf(v)));
+            }
         };
         return (name, transport) -> transport.httpRequestCustomizer(addToken);
     }

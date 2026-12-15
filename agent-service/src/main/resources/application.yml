@@ -135,14 +135,48 @@ app:
     call-timeout: 60s          # whole answer, non-streaming calls
     first-token-timeout: 30s   # streaming: time to the first token
   limits:
-    messages-per-minute: ${LIMIT_MESSAGES_PER_MINUTE:5}
-    daily-tokens: ${LIMIT_DAILY_TOKENS:20000}
+    messages-per-minute: ${LIMIT_MESSAGES_PER_MINUTE:20}
+    daily-tokens: ${LIMIT_DAILY_TOKENS:200000}
+  # Phase 7b: cost per user in Grafana. USD per 1 million tokens (list prices for the demo;
+  # Groq's free tier costs nothing, this shows what the traffic would cost on a paid plan)
+  pricing:
+    models:
+      "[openai/gpt-oss-120b]": { input: 0.15, output: 0.60 }
+      "[openai/gpt-oss-20b]":  { input: 0.075, output: 0.30 }
+      "[gemini-3.5-flash-lite]":    { input: 0.30, output: 2.50 }
+      "[gemini-embedding-001]": { input: 0.15, output: 0 }
+  # Phase 7b: semantic cache for policy answers (same question asked differently -> no LLM call)
+  cache:
+    enabled: ${SEMANTIC_CACHE_ENABLED:true}
+    similarity-threshold: 0.92
+    ttl: 24h
+  # Phase 7b: long conversations keep the last messages word for word and summarize older ones
+  memory:
+    max-messages: 20       # summarize when the stored conversation is longer than this
+    keep-recent: 10        # messages kept word for word after summarizing
 
 management:
+  # Phase 7b: observability
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}   # every request in dev; lower in production
+    export:
+      zipkin:
+        endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
+  zipkin:   # older property name, harmless if unused
+    tracing:
+      endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        gen_ai.client.operation: true   # LLM latency percentiles in Grafana
+        http.server.requests: true
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:
@@ -152,3 +186,8 @@ logging:
   level:
     # SimpleLoggerAdvisor: logs every prompt and response (turn off in production)
     org.springframework.ai.chat.client.advisor: DEBUG
+
+  # Phase 7b: trace and span ids in every log line (find a request's logs from its Zipkin trace)
+  pattern:
+    correlation: "[${spring.application.name:},%X{traceId:-},%X{spanId:-}] "
+  include-application-name: false

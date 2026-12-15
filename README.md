@@ -374,7 +374,7 @@ Works with any number of replicas; 25-second heartbeats keep idle connections op
 | Fallback provider | `ai/ResilientChatModel`, `ai/ModelConfig` | Groq → Gemini (OpenAI-compatible endpoint, same `GEMINI_API_KEY`). Wraps the ChatModel, so memory/RAG advisors run once whichever model answers |
 | Circuit breaker | Resilience4j, per pod | Opens at 50% failures of the last 10 calls (min 4); half-open after 30 s. Streaming falls back only if no token was sent yet |
 | Timeouts / retries | `app.ai.*`, `spring.ai.retry.max-attempts: 2` | 30 s to first streamed token, 60 s per blocking call |
-| Model routing | `smallChatClient` | Router and reply reviewer on `llama-3.1-8b-instant`; answers and reply drafts on `gpt-oss-120b` |
+| Model routing | `smallChatClient` | Router and reply reviewer on `openai/gpt-oss-20b`; answers and reply drafts on `gpt-oss-120b` |
 | Rate limit + daily budget | `ai/UsageLimits`, `ai/UsageAdvisor` (Redis) | 20 messages/min and 200k tokens/day per user → HTTP 429 with a message. Fails open if Redis is down |
 
 Test the fallback: point Groq at a dead address and restart agent-service:
@@ -383,3 +383,16 @@ GROQ_BASE_URL=http://127.0.0.1:9 docker compose --profile apps up -d agent-servi
 ```
 Chat still answers (logs: `primary model failed ... using the fallback model`, then `Circuit breaker llm-large: CLOSED_TO_OPEN`).
 Restore with `docker compose --profile apps up -d agent-service`.
+
+## Phase 7b: Observability, semantic cache, long conversations
+
+| Feature | Where | Notes |
+|---|---|---|
+| Metrics | Micrometer → Prometheus (http://localhost:9090) | Every replica scraped via Docker DNS (`infra/prometheus/prometheus.yml`) |
+| Dashboard | Grafana (http://localhost:3000, admin/admin) | "OrderPilot – AI usage, cost and reliability": tokens and cost per user/model, LLM latency, fallbacks, circuit breakers, cache hit rate, limits |
+| Traces | Zipkin (http://localhost:9411) | browser request → agent-service → LLM calls → MCP tool call → order-mcp-server, in one trace. Trace ids also in every log line |
+| Cost per user | `ai/UsageMetrics`, `app.pricing` | USD from list prices per 1M tokens (Groq free tier costs nothing; this shows paid-plan cost) |
+| Semantic cache | `cache/SemanticCache` (pgvector table `semantic_cache`) | Policy answers only (same for everyone); similarity ≥ 0.92, 24 h TTL, cleared when documents change |
+| Long conversations | `memory/SummarizingChatMemory` | Over 20 messages: older ones summarized by the small model into one message; last 10 kept word for word |
+
+`/actuator/*` is blocked at nginx; Prometheus scrapes the pods directly on the internal network.

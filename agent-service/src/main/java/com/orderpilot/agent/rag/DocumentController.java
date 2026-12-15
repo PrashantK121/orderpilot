@@ -26,16 +26,23 @@ import com.orderpilot.agent.chat.ChatDtos;
 public class DocumentController {
 
     private final IngestionService ingestionService;
+    private final com.orderpilot.agent.cache.SemanticCache semanticCache;
 
-    public DocumentController(IngestionService ingestionService) {
+    public DocumentController(IngestionService ingestionService,
+                              com.orderpilot.agent.cache.SemanticCache semanticCache) {
         this.ingestionService = ingestionService;
+        this.semanticCache = semanticCache;
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public DocumentRecord upload(
             @RequestParam("file") MultipartFile file,
-            @RequestParam("category") @Pattern(regexp = ChatDtos.CATEGORY_REGEX) String category) throws IOException {
-        return ingestionService.ingest(file, category);
+            @RequestParam("category") @Pattern(regexp = ChatDtos.CATEGORY_REGEX) String category,
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            org.springframework.security.oauth2.jwt.Jwt jwt) throws IOException {
+        DocumentRecord saved = ingestionService.ingest(file, category, jwt.getSubject());
+        semanticCache.clear();   // cached policy answers may be outdated now
+        return saved;
     }
 
     @GetMapping
@@ -46,6 +53,7 @@ public class DocumentController {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable UUID id) {
         ingestionService.delete(id);
+        semanticCache.clear();
         return ResponseEntity.noContent().build();
     }
 }

@@ -3,8 +3,6 @@ server:
   shutdown: graceful
   # Behind nginx (and later an Ingress): build redirect URLs from X-Forwarded-Host/Proto
   forward-headers-strategy: framework
-  error:
-    include-message: always   # show the real reason on the error page
 
 spring:
   application:
@@ -20,7 +18,8 @@ spring:
       # schema.sql (CREATE TABLE IF NOT EXISTS ...) on every start
       mode: always
 
-  # Login sessions in Redis (Spring Session), not in the pod
+  # Login sessions in Redis (Spring Session), not in the pod.
+  # Indexed repository is switched on in SessionConfig (needed by OIDC logout).
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -52,14 +51,30 @@ app:
     demo-password: ${DEMO_USER_PASSWORD:password}
 
 management:
+  # Phase 7b: observability
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}   # every request in dev; lower in production
+    export:
+      zipkin:
+        endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
+  zipkin:   # older property name, harmless if unused
+    tracing:
+      endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
+  metrics:
+    tags:
+      application: ${spring.application.name}
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:
         enabled: true
+
+# Phase 7b: trace and span ids in every log line (find a request's logs from its Zipkin trace)
 logging:
-  level:
-    org.springframework.security: DEBUG
+  pattern:
+    correlation: "[${spring.application.name:},%X{traceId:-},%X{spanId:-}] "
+  include-application-name: false

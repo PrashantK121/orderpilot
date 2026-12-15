@@ -33,6 +33,16 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Phase 7b: metrics for Prometheus/Grafana, traces to Zipkin -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-zipkin</artifactId>
+        </dependency>
+
         <!-- Phase 7: circuit breaker around the LLM (core library, used programmatically) -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>

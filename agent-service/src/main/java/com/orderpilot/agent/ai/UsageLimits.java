@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -26,10 +28,12 @@ public class UsageLimits {
 
     private final StringRedisTemplate redis;
     private final LimitProperties limits;
+    private final MeterRegistry meters;
 
-    public UsageLimits(StringRedisTemplate redis, LimitProperties limits) {
+    public UsageLimits(StringRedisTemplate redis, LimitProperties limits, MeterRegistry meters) {
         this.redis = redis;
         this.limits = limits;
+        this.meters = meters;
     }
 
     /** Before each chat message. Throws 429 when a limit is reached. */
@@ -48,10 +52,12 @@ public class UsageLimits {
             return;
         }
         if (count != null && count > limits.messagesPerMinute()) {
+            meters.counter("orderpilot.limit.rejections", "reason", "rate").increment();
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "You're sending messages too quickly. Please wait a minute and try again.");
         }
         if (used >= limits.dailyTokens()) {
+            meters.counter("orderpilot.limit.rejections", "reason", "daily_budget").increment();
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "You've reached today's usage limit. Please try again tomorrow.");
         }

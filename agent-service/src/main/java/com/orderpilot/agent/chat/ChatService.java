@@ -33,6 +33,8 @@ import com.orderpilot.agent.chat.ChatDtos.ChatAnswer;
 import com.orderpilot.agent.chat.ChatDtos.ChatChunk;
 import com.orderpilot.agent.chat.ChatDtos.HistoryMessage;
 import com.orderpilot.agent.ai.UsageAdvisor;
+import com.orderpilot.agent.cache.SemanticCache;
+import com.orderpilot.agent.cache.SemanticCache.CachedAnswer;
 import com.orderpilot.agent.chat.ChatDtos.Source;
 import com.orderpilot.agent.chat.ChatDtos.TicketSummary;
 import com.orderpilot.agent.tools.DateTimeTools;
@@ -105,6 +107,7 @@ public class ChatService {
 
     private final ChatMemory chatMemory;
     private final IntentRouter router;
+    private final SemanticCache semanticCache;
     private final RefundWorkflow refundWorkflow;
 
     public ChatService(ChatClient.Builder builder,
@@ -113,7 +116,9 @@ public class ChatService {
                        List<ToolCallbackProvider> mcpToolProviders,
                        IntentRouter router,
                        RefundWorkflow refundWorkflow,
-                       UsageAdvisor usageAdvisor) {
+                       UsageAdvisor usageAdvisor,
+                       SemanticCache semanticCache) {
+        this.semanticCache = semanticCache;
         this.chatMemory = chatMemory;
         this.router = router;
         this.refundWorkflow = refundWorkflow;
@@ -175,13 +180,52 @@ public class ChatService {
                     return switch (r.intent()) {
                         case RETURN_REQUEST -> streamWorkflow(caller, conversationId, message, r);
                         case ORDER_LOOKUP -> streamAgent(ordersClient, caller, conversationId, message, null);
-                        case POLICY_QUESTION -> streamAgent(policyClient, caller, conversationId, message, category);
+                        case POLICY_QUESTION -> streamPolicy(caller, conversationId, message, category);
                         case GENERAL -> streamAgent(generalClient, caller, conversationId, message, null);
                     };
                 })
                 .onErrorResume(e -> {
                     log.warn("Chat failed for conversation {}: {}", conversationId, e.toString());
                     return Flux.just(ChatChunk.error(userMessageFor(e)));
+                });
+    }
+
+    /**
+     * Policy questions go through the semantic cache first (Phase 7b). Policy answers are the same
+     * for every customer, so a cached answer is safe to reuse. Only grounded answers (with sources)
+     * are cached, never "I don't know" or failed answers.
+     */
+    private Flux<ChatChunk> streamPolicy(Caller caller, String conversationId, String message, String category) {
+        java.util.Optional<CachedAnswer> cached = semanticCache.lookup(message, category);
+        if (cached.isPresent()) {
+            CachedAnswer hit = cached.get();
+            // Keep the conversation complete, as if the model had answered
+            chatMemory.add(conversationId, List.of(
+                    org.springframework.ai.chat.messages.UserMessage.builder().text(message).build(),
+                    org.springframework.ai.chat.messages.AssistantMessage.builder().content(hit.answer()).build()));
+            return Flux.just(ChatChunk.status("Answered from cache"), ChatChunk.text(hit.answer(), hit.sources()));
+        }
+        StringBuilder answer = new StringBuilder();
+        List<Source> sources = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean failed = new java.util.concurrent.atomic.AtomicBoolean();
+        return streamAgent(policyClient, caller, conversationId, message, category)
+                .doOnNext(chunk -> {
+                    if (chunk.error() != null) {
+                        failed.set(true);
+                    }
+                    if (chunk.content() != null) {
+                        answer.append(chunk.content());
+                    }
+                    if (chunk.sources() != null && !chunk.sources().isEmpty() && sources.isEmpty()) {
+                        sources.addAll(chunk.sources());
+                    }
+                })
+                .doOnComplete(() -> {
+                    if (!failed.get() && !sources.isEmpty() && !answer.toString().isBlank()) {
+                        // Embedding call: off the streaming thread
+                        Schedulers.boundedElastic().schedule(() ->
+                                semanticCache.store(message, category, answer.toString(), List.copyOf(sources)));
+                    }
                 });
     }
 
