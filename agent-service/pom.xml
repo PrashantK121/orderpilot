@@ -33,6 +33,13 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Phase 7: circuit breaker around the LLM (core library, used programmatically) -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+            <version>2.3.0</version>
+        </dependency>
+
         <!-- Phase 6: real-time notifications across pods (Redis pub/sub) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -32,6 +32,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.orderpilot.agent.chat.ChatDtos.ChatAnswer;
 import com.orderpilot.agent.chat.ChatDtos.ChatChunk;
 import com.orderpilot.agent.chat.ChatDtos.HistoryMessage;
+import com.orderpilot.agent.ai.UsageAdvisor;
 import com.orderpilot.agent.chat.ChatDtos.Source;
 import com.orderpilot.agent.chat.ChatDtos.TicketSummary;
 import com.orderpilot.agent.tools.DateTimeTools;
@@ -111,7 +112,8 @@ public class ChatService {
                        RetrievalAugmentationAdvisor ragAdvisor,
                        List<ToolCallbackProvider> mcpToolProviders,
                        IntentRouter router,
-                       RefundWorkflow refundWorkflow) {
+                       RefundWorkflow refundWorkflow,
+                       UsageAdvisor usageAdvisor) {
         this.chatMemory = chatMemory;
         this.router = router;
         this.refundWorkflow = refundWorkflow;
@@ -142,11 +144,12 @@ public class ChatService {
         // RAG then adds the retrieved context only to this request's prompt.
         MessageChatMemoryAdvisor memory = MessageChatMemoryAdvisor.builder(chatMemory).build();
         SimpleLoggerAdvisor logger = new SimpleLoggerAdvisor();
+        // usageAdvisor: counts each user's tokens for the daily budget (Phase 7)
 
-        this.supportClient = base.mutate().defaultAdvisors(memory, ragAdvisor, logger).defaultToolCallbacks(readTools).build();
-        this.policyClient = base.mutate().defaultAdvisors(memory, ragAdvisor, logger).build();
-        this.ordersClient = base.mutate().defaultAdvisors(memory, logger).defaultToolCallbacks(readTools).build();
-        this.generalClient = base.mutate().defaultAdvisors(memory, logger).build();
+        this.supportClient = base.mutate().defaultAdvisors(usageAdvisor, memory, ragAdvisor, logger).defaultToolCallbacks(readTools).build();
+        this.policyClient = base.mutate().defaultAdvisors(usageAdvisor, memory, ragAdvisor, logger).build();
+        this.ordersClient = base.mutate().defaultAdvisors(usageAdvisor, memory, logger).defaultToolCallbacks(readTools).build();
+        this.generalClient = base.mutate().defaultAdvisors(usageAdvisor, memory, logger).build();
     }
 
     /** Blocking call: whole answer plus the sources it was based on. */
@@ -161,7 +164,8 @@ public class ChatService {
      * Streaming call: route the message first (one small LLM call), then run the matching path.
      */
     public Flux<ChatChunk> stream(Caller caller, String conversationId, String message, String category) {
-        return Mono.fromCallable(() -> java.util.Optional.ofNullable(router.route(conversationId, message)))
+        return Mono.fromCallable(() -> java.util.Optional.ofNullable(
+                        router.route(caller.customerId(), conversationId, message)))
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMapMany(route -> {
                     RouteDecision r = route.orElse(null);
@@ -260,6 +264,7 @@ public class ChatService {
                 .system(s -> s.param("customerId", caller.customerId()))
                 .user(message)
                 .advisors(params(conversationId, category))
+                .advisors(a -> a.param(UsageAdvisor.USER, caller.customerId()))
                 // Both entries are taken out by ToolActivity; the token becomes the MCP Authorization header
                 .toolContext(Map.of(
                         ToolActivity.LISTENER_KEY, onToolStart,
@@ -271,6 +276,9 @@ public class ChatService {
         String text = String.valueOf(e.getMessage()) + " " + String.valueOf(e.getCause());
         if (text.contains("Failed to call a function") || text.contains("tool_use_failed")) {
             return "The assistant had trouble using one of its tools. Please send your message again.";
+        }
+        if (text.contains("TimeoutException") || text.toLowerCase().contains("timeout")) {
+            return "The assistant took too long to answer. Please try again.";
         }
         if (text.contains("429") || text.toLowerCase().contains("rate limit")) {
             return "The assistant is busy right now (rate limit). Please try again in a few seconds.";

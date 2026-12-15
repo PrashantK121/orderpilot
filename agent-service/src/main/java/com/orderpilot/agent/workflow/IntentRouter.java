@@ -6,11 +6,13 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.stereotype.Component;
 
+import com.orderpilot.agent.ai.UsageAdvisor;
 import com.orderpilot.agent.workflow.WorkflowModels.RouteDecision;
 
 /**
@@ -43,15 +45,17 @@ public class IntentRouter {
     private final ChatClient router;
     private final ChatMemory chatMemory;
 
-    public IntentRouter(ChatClient.Builder builder, ChatMemory chatMemory) {
-        this.router = builder.build();
+    /** Phase 7 model routing: classification runs on the small, cheap model. */
+    public IntentRouter(@Qualifier("smallChatClient") ChatClient smallChatClient, ChatMemory chatMemory) {
+        this.router = smallChatClient;
         this.chatMemory = chatMemory;
     }
 
     /** Never throws: returns null when classification fails, and the caller uses the full agent instead. */
-    public RouteDecision route(String conversationId, String message) {
+    public RouteDecision route(String customerId, String conversationId, String message) {
         try {
             RouteDecision decision = router.prompt()
+                    .advisors(a -> a.param(UsageAdvisor.USER, customerId))
                     .system(ROUTER_PROMPT)
                     .user(u -> u.text("""
                                     Recent conversation:

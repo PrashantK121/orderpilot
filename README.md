@@ -366,3 +366,20 @@ When staff approve or reject, the customer's open chat updates immediately.
 `GET /api/notifications/stream` (SSE, one per tab) → the decision is published to Redis channel
 `orderpilot:notifications` → every agent-service pod receives it and pushes to the connections it holds.
 Works with any number of replicas; 25-second heartbeats keep idle connections open through nginx.
+
+## Phase 7a: Reliability and cost
+
+| Feature | Where | Notes |
+|---|---|---|
+| Fallback provider | `ai/ResilientChatModel`, `ai/ModelConfig` | Groq → Gemini (OpenAI-compatible endpoint, same `GEMINI_API_KEY`). Wraps the ChatModel, so memory/RAG advisors run once whichever model answers |
+| Circuit breaker | Resilience4j, per pod | Opens at 50% failures of the last 10 calls (min 4); half-open after 30 s. Streaming falls back only if no token was sent yet |
+| Timeouts / retries | `app.ai.*`, `spring.ai.retry.max-attempts: 2` | 30 s to first streamed token, 60 s per blocking call |
+| Model routing | `smallChatClient` | Router and reply reviewer on `llama-3.1-8b-instant`; answers and reply drafts on `gpt-oss-120b` |
+| Rate limit + daily budget | `ai/UsageLimits`, `ai/UsageAdvisor` (Redis) | 20 messages/min and 200k tokens/day per user → HTTP 429 with a message. Fails open if Redis is down |
+
+Test the fallback: point Groq at a dead address and restart agent-service:
+```
+GROQ_BASE_URL=http://127.0.0.1:9 docker compose --profile apps up -d agent-service
+```
+Chat still answers (logs: `primary model failed ... using the fallback model`, then `Circuit breaker llm-large: CLOSED_TO_OPEN`).
+Restore with `docker compose --profile apps up -d agent-service`.

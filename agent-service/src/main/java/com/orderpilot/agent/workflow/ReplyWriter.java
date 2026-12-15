@@ -5,7 +5,10 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+
+import com.orderpilot.agent.ai.UsageAdvisor;
 
 /**
  * Evaluator–optimizer pattern: one call drafts the customer reply, a second call reviews it against
@@ -40,22 +43,28 @@ public class ReplyWriter {
     public record Review(boolean approved, List<String> issues) {
     }
 
-    private final ChatClient client;
+    /** Writes on the large model (quality matters); reviews on the small one (cheap checking). */
+    private final ChatClient writer;
+    private final ChatClient reviewer;
 
-    public ReplyWriter(ChatClient.Builder builder) {
-        this.client = builder.build();
+    public ReplyWriter(ChatClient.Builder builder, @Qualifier("smallChatClient") ChatClient smallChatClient,
+                       UsageAdvisor usage) {
+        this.writer = builder.defaultAdvisors(usage).build();
+        this.reviewer = smallChatClient;
     }
 
     /**
      * @param facts       what happened, as plain lines (amounts, status, policy excerpts)
      * @param mustMention points the reply must contain
      */
-    public String write(String facts, List<String> mustMention) {
+    public String write(String customerId, String facts, List<String> mustMention) {
         String brief = facts + "\n\nMUST MENTION:\n- " + String.join("\n- ", mustMention);
 
-        String draft = client.prompt().system(WRITER_PROMPT).user(brief).call().content();
+        String draft = writer.prompt().advisors(a -> a.param(UsageAdvisor.USER, customerId))
+                .system(WRITER_PROMPT).user(brief).call().content();
         for (int round = 1; round <= MAX_REWRITES + 1; round++) {
-            Review review = client.prompt()
+            Review review = reviewer.prompt()
+                    .advisors(a -> a.param(UsageAdvisor.USER, customerId))
                     .system(REVIEWER_PROMPT)
                     .user("FACTS:\n" + brief + "\n\nDRAFT:\n" + draft)
                     .call()
@@ -68,7 +77,8 @@ public class ReplyWriter {
                 break;
             }
             log.info("Reply review {} found issues: {}", round, review.issues());
-            draft = client.prompt()
+            draft = writer.prompt()
+                    .advisors(a -> a.param(UsageAdvisor.USER, customerId))
                     .system(WRITER_PROMPT)
                     .user(brief + "\n\nPREVIOUS DRAFT:\n" + draft
                             + "\n\nFIX THESE ISSUES:\n- " + String.join("\n- ", review.issues()))

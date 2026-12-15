@@ -150,7 +150,7 @@ public class RefundWorkflow {
             must.add("the return is not possible, and why: " + preview.message());
             fallback = "Sorry, order %s can't be returned: %s".formatted(orderNumber, preview.message());
         }
-        String reply = reply(facts(w, policy), must, fallback);
+        String reply = reply(w.customerId(), facts(w, policy), must, fallback);
 
         return remember(conversationId, message, new WorkflowReply(
                 reply, policy.stream().map(Sources::of).toList(), RefundCard.of(w)));
@@ -189,7 +189,7 @@ public class RefundWorkflow {
                         .formatted(w.orderNumber());
                 default -> "Sorry, the return for %s could not be submitted: %s".formatted(w.orderNumber(), result.message());
             };
-            String reply = reply(facts(w, List.of()) + "\nResult: " + result.message(), must, fallback);
+            String reply = reply(w.customerId(), facts(w, List.of()) + "\nResult: " + result.message(), must, fallback);
             remember(w.conversationId(), "Confirm the return of " + w.orderNumber(), reply);
             return new RefundActionResult(reply, cardWithStatus(w, next));
         } catch (RuntimeException e) {
@@ -245,7 +245,7 @@ public class RefundWorkflow {
                     ? "Good news: your refund of %s for order %s is approved.".formatted(inr(w.refundInr()), w.orderNumber())
                     : "Sorry, our team could not approve the refund for order %s.%s"
                             .formatted(w.orderNumber(), note == null ? "" : " Note: " + note);
-            String reply = reply(facts(w, List.of()) + "\nStaff decision: " + next
+            String reply = reply(w.customerId(), facts(w, List.of()) + "\nStaff decision: " + next
                     + (note == null ? "" : "\nStaff note: " + note), must, fallback);
             chatMemory.add(w.conversationId(), List.of(assistant(reply)));
             // Push it to the customer's open chat right away (any pod, via Redis)
@@ -298,9 +298,9 @@ public class RefundWorkflow {
     }
 
     /** Evaluator–optimizer, with a fixed fallback so an LLM hiccup never blocks the workflow. */
-    private String reply(String facts, List<String> must, String fallback) {
+    private String reply(String customerId, String facts, List<String> must, String fallback) {
         try {
-            String text = writer.write(facts, must);
+            String text = writer.write(customerId, facts, must);
             return text == null || text.isBlank() ? fallback : text.strip();
         } catch (RuntimeException e) {
             log.warn("Reply writer failed, using the fixed reply: {}", e.toString());

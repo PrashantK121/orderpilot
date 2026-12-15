@@ -56,6 +56,9 @@ spring:
             token-uri: ${AUTH_TOKEN_URI:http://localhost:9000/oauth2/token}
 
   ai:
+    # Phase 7: fail fast (default is 10 attempts), so the fallback model takes over quickly
+    retry:
+      max-attempts: 2
     # Chat: Groq (OpenAI-compatible), through the OpenAI starter
     openai:
       api-key: ${GROQ_API_KEY}
@@ -118,6 +121,22 @@ app:
   rag:
     top-k: 4
     similarity-threshold: 0.5
+  # Phase 7: reliability and cost
+  ai:
+    # Small, cheap, fast model for routing and reviewing replies (same Groq account)
+    small-model: ${GROQ_SMALL_MODEL:openai/gpt-oss-20b}
+    # Second provider, used when Groq fails or its circuit breaker is open.
+    # Gemini's OpenAI-compatible endpoint, with the same key as the embeddings.
+    fallback:
+      enabled: ${FALLBACK_ENABLED:true}
+      base-url: ${FALLBACK_BASE_URL:https://generativelanguage.googleapis.com/v1beta/openai}
+      api-key: ${FALLBACK_API_KEY:${GEMINI_API_KEY:}}
+      model: ${FALLBACK_MODEL:gemini-3.5-flash-lite}
+    call-timeout: 60s          # whole answer, non-streaming calls
+    first-token-timeout: 30s   # streaming: time to the first token
+  limits:
+    messages-per-minute: ${LIMIT_MESSAGES_PER_MINUTE:5}
+    daily-tokens: ${LIMIT_DAILY_TOKENS:20000}
 
 management:
   endpoints:

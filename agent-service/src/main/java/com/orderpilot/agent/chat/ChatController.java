@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.orderpilot.agent.ai.UsageLimits;
 import com.orderpilot.agent.chat.ChatDtos.ChatAnswer;
 import com.orderpilot.agent.chat.ChatDtos.ChatChunk;
 import com.orderpilot.agent.chat.ChatDtos.ChatRequest;
@@ -33,15 +34,18 @@ public class ChatController {
 
     private final ChatService chatService;
     private final ConversationRepository conversations;
+    private final UsageLimits limits;
 
-    public ChatController(ChatService chatService, ConversationRepository conversations) {
+    public ChatController(ChatService chatService, ConversationRepository conversations, UsageLimits limits) {
         this.chatService = chatService;
         this.conversations = conversations;
+        this.limits = limits;
     }
 
     @PostMapping
     public ChatAnswer chat(@Valid @RequestBody ChatRequest request, @AuthenticationPrincipal Jwt jwt) {
         Caller caller = Caller.of(jwt);
+        limits.checkMessage(caller.customerId());   // 429 when over the per-minute or daily limit
         conversations.claimOrVerify(request.conversationId(), caller.customerId());
         return chatService.chat(caller, request.conversationId(), request.message(), request.category());
     }
@@ -50,6 +54,7 @@ public class ChatController {
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ChatChunk> stream(@Valid @RequestBody ChatRequest request, @AuthenticationPrincipal Jwt jwt) {
         Caller caller = Caller.of(jwt);
+        limits.checkMessage(caller.customerId());   // 429 when over the per-minute or daily limit
         conversations.claimOrVerify(request.conversationId(), caller.customerId());
         return chatService.stream(caller, request.conversationId(), request.message(), request.category());
     }

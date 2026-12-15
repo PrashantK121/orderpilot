@@ -73,7 +73,9 @@ export class ChatApi {
       throw new Error('Your session expired. Signing you in again…');
     }
     if (!res.ok || !res.body) {
-      throw new Error(`Chat failed (HTTP ${res.status})`);
+      // e.g. 429 (rate limit or daily budget): show the server's explanation (ProblemDetail "detail")
+      const problem = await res.json().catch(() => null);
+      throw new Error(problem?.detail ?? `Chat failed (HTTP ${res.status})`);
     }
 
     const reader = res.body.getReader();
